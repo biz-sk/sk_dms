@@ -1,18 +1,18 @@
 {
-  "name": "SK System Solution DMS",
-  "short_name": "SK DMS",
-  "description": "Distribution Management System for wholesale & Retails.",
-  "start_url": "/",
-  "display": "standalone",
-  "background_color": "#0f172a",
-  "theme_color": "#2563eb",
-  "orientation": "portrait",
-  "icons": [
-    {
-      "src": "icon.svg",
-      "sizes": "any",
-      "type": "image/svg+xml",
-      "purpose": "any maskable"
-    }
-  ]
-}
+     "name": "SK System Solution DMS",
+     "short_name": "SK DMS",
+     "description": "Distribution Management System for wholesale, orders, stock & collections.",
+     "start_url": "/",
+     "display": "standalone",
+     "background_color": "#0f172a",
+     "theme_color": "#2563eb",
+     "orientation": "portrait",
+     "icons": [
+       {
+         "src": "icon-512.png",
+         "sizes": "512x512",
+         "type": "image/png",
+         "purpose": "any"
+       }
+     ]
+   }
