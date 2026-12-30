@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SK System Solution — Distribution Management System</title>
-  <script type="text/javascript" src="https://gc.kes.v2.scr.kaspersky-labs.com/7EA5E9BB-55E1-4C31-9C21-4943DDFED2E4/main.js?attr=_BUAUznRMuVCUcyIuEYjEslTARIjXC6NeZraVzCE8qx-RkcFwdjcyyn-9kJ2qNCCwOKcPofMxsPdTHpsf2ZxZNzd6eA5Vh7-xy9ZhMxBR9QG74k6aZaE6U9Dp-vGoZhCRB8CupLo6IlIHy6o74JdNAzphHXSkFbC2ZgjQB4du7jNiOPEpRILOqLywjYYzpHBlZ8Zs-GN-NTdJi6uFKJuyWpUy0oz-yoMRoc_h9dO3K0Qy2Qj2gcI-RKYLx2-LybGuVRxrZ1F2_ojrMlvkyPoeaufk6P7VcoebKiiaHH2QC-kkRhrw5wQPebJNcKCL2qBjmgCMElBRlQpbU56DBSSm_NylleR4RMg9J96D4QtW2TR0psZGuC6nZIALVoJrZlHjaglGE5hHSMXFz2LoK1oFw" charset="UTF-8"></script><script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
     /* Base typography & scrollbar */
@@ -468,12 +468,26 @@
       if (!obj.cashDiscountSettings || typeof obj.cashDiscountSettings !== 'object') {
         obj.cashDiscountSettings = { globalEnabled: true, globalType: 'percent', globalValue: 2, itemDiscounts: [] };
       }
+      if (!Array.isArray(obj.expenses)) obj.expenses = [];
+      if (!Array.isArray(obj.bankTransactions)) obj.bankTransactions = [];
+      if (!obj.bankingAccounts || typeof obj.bankingAccounts !== 'object') {
+        obj.bankingAccounts = { cashOpening: 0, bankOpening: 0, bankName: 'Main Bank Account' };
+      }
       if (!obj.counters || typeof obj.counters !== 'object') {
         obj.counters = { orderSeq: 1000, invoiceSeq: 1000, returnSeq: 1000, returnNoteSeq: 1000 };
       }
       if (!obj.users.length) {
         obj.users = getSeedData().users;
       }
+      obj.users = obj.users.map(u => ({
+        ...u,
+        permissions: Array.isArray(u.permissions) ? u.permissions : getRoleDefaultPermissions(u.role),
+        actionPermissions: (u.actionPermissions && typeof u.actionPermissions === 'object')
+          ? u.actionPermissions
+          : getDefaultActionMatrix(u.role, u.permissions),
+        salesWorkflow: normalizeSalesWorkflow(u),
+        workflowAccess: normalizeWorkflowAccess(u)
+      }));
       return obj;
     }
 
@@ -583,9 +597,18 @@
       const textEl = document.getElementById('demo-banner-text');
       if (!banner || !textEl) return;
       const status = isLicenseValid();
-      if (status.valid && status.license && status.license.type === 'demo') {
-        const days = getDaysRemaining(status.expiryDate);
+      if (!status.valid) {
+        banner.classList.add('hidden');
+        return;
+      }
+      const days = getDaysRemaining(status.expiryDate);
+      if (status.license && status.license.type === 'demo') {
         textEl.textContent = `Demo Mode • ${status.businessName} • Expires ${status.expiryDate} • ${days} day${days === 1 ? '' : 's'} remaining`;
+        banner.className = 'bg-amber-50 border-b border-amber-200 px-4 py-1.5 text-amber-900 text-xs flex flex-wrap items-center justify-between gap-2 no-print';
+        banner.classList.remove('hidden');
+      } else if (days <= 7) {
+        textEl.textContent = `License Expiring Soon • ${status.businessName} • Expires ${status.expiryDate} • ${days} day${days === 1 ? '' : 's'} remaining`;
+        banner.className = 'bg-rose-50 border-b border-rose-200 px-4 py-1.5 text-rose-900 text-xs flex flex-wrap items-center justify-between gap-2 no-print';
         banner.classList.remove('hidden');
       } else {
         banner.classList.add('hidden');
@@ -963,8 +986,15 @@
     let activeReportTab = 'overview';
     let activePurchasingTab = 'orders';
     let activeSalesTab = 'quotation';
+    let activeInventoryTab = 'stock_balance';
+    let inventoryLedgerProductFilter = 'all';
     let collectionsFromDate = '';
     let collectionsToDate = '';
+    let dashDatePreset = 'today'; // today | this_month | last_month | custom
+    let dashCustomFrom = '';
+    let dashCustomTo = '';
+    let dashTrendChartType = 'bar'; // bar | line
+    let outstandingCustomerFilter = 'all';
 
     function getCurrentSession() {
       try {
@@ -1038,11 +1068,15 @@
         { id: 'discounts', label: 'Trade Discount' },
         { id: 'inventory', label: 'Inventory' },
         { id: 'purchasing', label: 'Purchasing Order' },
+        { id: 'suppliers', label: 'Supplier Master' },
         { id: 'grn', label: 'GRN Integration' },
         { id: 'shops', label: 'Shops & Retailers' },
         { id: 'collections', label: 'Collections & Credit', badge: pendingCheques || null },
         { id: 'outstanding', label: 'Outstanding / Credit', badge: creditShops || null },
-        { id: 'accounting', label: 'Accounting & P&L' },
+        { id: 'accounting', label: 'Accounting' },
+        { id: 'banking', label: 'Banking' },
+        { id: 'expenses', label: 'Expenses' },
+        { id: 'supplier_payments', label: 'Supplier Payments' },
         { id: 'reports', label: 'Reports Module' },
         { id: 'users', label: 'Users & Access' }
       ];
@@ -1080,6 +1114,7 @@
     }
 
     function switchTab(tabId) {
+      if (!checkLicenseGate()) return;
       currentTab = tabId;
       toggleSidebar(false);
       renderNav();
@@ -1125,13 +1160,17 @@
         discounts: 'Trade Discount Schemes',
         inventory: 'Inventory',
         purchasing: 'Purchasing Order',
+        suppliers: 'Supplier Master',
         grn: 'GRN Integration',
         shops: 'Shops & Retailers',
         collections: 'Collections & Credit',
         outstanding: 'Outstanding / Credit',
         returns: 'Sales Return Module',
         collection: 'Collection',
-        accounting: 'Accounting & Cash Management',
+        accounting: 'Accounting',
+        banking: 'Banking',
+        expenses: 'Expenses',
+        supplier_payments: 'Supplier Payments',
         reports: 'Reports Module',
         users: 'User Accounts & System Access'
       };
@@ -1145,6 +1184,7 @@
       if (currentTab === 'quotations' && typeof renderQuotationsView === 'function') return renderQuotationsView(container);
       if (currentTab === 'inventory' && typeof renderInventoryView === 'function') return renderInventoryView(container);
       if (currentTab === 'purchasing' && typeof renderPurchasingView === 'function') return renderPurchasingView(container);
+      if (currentTab === 'suppliers' && typeof renderSuppliersView === 'function') return renderSuppliersView(container);
       if (currentTab === 'grn' && typeof renderGrnView === 'function') return renderGrnView(container);
       if (currentTab === 'shops' && typeof renderShopsView === 'function') return renderShopsView(container);
       if (currentTab === 'collections' && typeof renderCollectionsView === 'function') return renderCollectionsView(container);
@@ -1152,6 +1192,9 @@
       if (currentTab === 'returns' && typeof renderReturnsView === 'function') return renderReturnsView(container);
       if (currentTab === 'collection' && typeof renderCollectionView === 'function') return renderCollectionView(container);
       if (currentTab === 'accounting' && typeof renderAccountingView === 'function') return renderAccountingView(container);
+      if (currentTab === 'banking' && typeof renderBankingView === 'function') return renderBankingView(container);
+      if (currentTab === 'expenses' && typeof renderExpensesView === 'function') return renderExpensesView(container);
+      if (currentTab === 'supplier_payments' && typeof renderSupplierPaymentsView === 'function') return renderSupplierPaymentsView(container);
       if (currentTab === 'reports' && typeof renderReportsView === 'function') return renderReportsView(container);
       if (currentTab === 'users' && typeof renderUsersView === 'function') return renderUsersView(container);
 
@@ -1193,6 +1236,15 @@
 
     function handleLogin(e) {
       e.preventDefault();
+      if (!checkLicenseGate()) {
+        const errEl = document.getElementById('login-error');
+        const licStatus = isLicenseValid();
+        if (errEl) {
+          errEl.textContent = licStatus.reason || 'License expired or invalid. Please activate a valid license.';
+          errEl.classList.remove('hidden');
+        }
+        return;
+      }
       const username = (document.getElementById('login-username')?.value || '').trim().toLowerCase();
       const password = (document.getElementById('login-password')?.value || '').trim();
       const errEl = document.getElementById('login-error');
@@ -1466,29 +1518,158 @@
     }
 
     /* ================= INTERACTIVE VIEWS ================= */
+    function getDashboardDateRange() {
+      const now = new Date();
+      const toYmd = (d) => {
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+      };
+      const todayStr = toYmd(now);
+
+      if (dashDatePreset === 'this_month') {
+        const start = new Date(now.getFullYear(), now.getMonth(), 1);
+        const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+        return { from: toYmd(start), to: toYmd(end), label: 'This Month' };
+      }
+      if (dashDatePreset === 'last_month') {
+        const start = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        const end = new Date(now.getFullYear(), now.getMonth(), 0);
+        return { from: toYmd(start), to: toYmd(end), label: 'Last Month' };
+      }
+      if (dashDatePreset === 'custom') {
+        const from = dashCustomFrom || todayStr;
+        const to = dashCustomTo || todayStr;
+        return { from, to, label: `Custom (${from} to ${to})` };
+      }
+      return { from: todayStr, to: todayStr, label: 'Today' };
+    }
+
+    function setDashboardDatePreset(preset) {
+      dashDatePreset = ['today', 'this_month', 'last_month', 'custom'].includes(preset) ? preset : 'today';
+      if (dashDatePreset === 'custom') {
+        const range = getDashboardDateRange();
+        if (!dashCustomFrom) dashCustomFrom = range.from;
+        if (!dashCustomTo) dashCustomTo = range.to;
+      }
+      renderDashboardView(document.getElementById('app-content'));
+    }
+
+    function applyDashboardCustomRange() {
+      dashCustomFrom = document.getElementById('dash-from-date')?.value || '';
+      dashCustomTo = document.getElementById('dash-to-date')?.value || '';
+      dashDatePreset = 'custom';
+      renderDashboardView(document.getElementById('app-content'));
+    }
+
     function renderDashboardView(c) {
+      if (!c) return;
       const orders = getVisibleOrders();
       const shops = getVisibleShops();
       const payments = getVisiblePayments();
-      const today = new Date().toISOString().split('T')[0];
-      const salesToday = orders.filter(o => o.date === today && o.status !== 'Cancelled').reduce((s, o) => s + (Number(o.total) || 0), 0);
-      const colToday = payments.filter(p => p.date === today && p.status === 'Cleared').reduce((s, p) => s + (Number(p.amount) || 0), 0);
+      const products = state.products || [];
+      const prodMap = new Map(products.map(p => [p.id, p]));
+
+      const range = getDashboardDateRange();
+      const inRange = (d) => {
+        const s = String(d || '');
+        if (!s) return false;
+        if (range.from && s < range.from) return false;
+        if (range.to && s > range.to) return false;
+        return true;
+      };
+
+      const filteredOrders = orders.filter(o => o.status !== 'Cancelled' && inRange(o.date));
+      const filteredPayments = payments.filter(p => (p.status === 'Cleared' || p.status === 'Approved' || p.status === 'Realized') && inRange(p.date));
+
+      const salesTotal = filteredOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
+      const colTotal = filteredPayments.reduce((s, p) => s + (Number(p.amount) || 0), 0);
       const totalOut = shops.reduce((s, sh) => s + (Number(sh.balance) || 0), 0);
-      const lowStock = (state.products || []).filter(p => (Number(p.stock) || 0) <= (Number(p.reorder) || 0));
+      const lowStock = products.filter(p => (Number(p.stock) || 0) <= (Number(p.reorder) || 0));
+
+      // Category-wise sales aggregation
+      const catTotals = new Map();
+      const itemTotals = new Map();
+      filteredOrders.forEach(o => {
+        (o.items || []).forEach(it => {
+          const prod = prodMap.get(it.productId);
+          const cat = (prod?.category || it.category || 'Uncategorized').trim() || 'Uncategorized';
+          const lineAmt = Number(it.total) || ((Number(it.qty) || 0) * (Number(it.price) || 0));
+          const lineQty = Number(it.qty) || 0;
+
+          catTotals.set(cat, (catTotals.get(cat) || 0) + lineAmt);
+
+          const key = it.productId || it.name || 'Item';
+          const prev = itemTotals.get(key) || { name: prod?.name || it.name || key, sku: prod?.sku || '', qty: 0, sale: 0 };
+          prev.qty += lineQty;
+          prev.sale += lineAmt;
+          itemTotals.set(key, prev);
+        });
+      });
+
+      const categoryRows = Array.from(catTotals.entries())
+        .map(([category, sale]) => ({ category, sale }))
+        .sort((a, b) => b.sale - a.sale);
+      const maxCatSale = Math.max(1, ...categoryRows.map(r => r.sale));
+
+      // Sales trend by date
+      const trendMap = new Map();
+      filteredOrders.forEach(o => {
+        const d = String(o.date || '');
+        if (!d) return;
+        trendMap.set(d, (trendMap.get(d) || 0) + (Number(o.total) || 0));
+      });
+      const trendRows = Array.from(trendMap.entries())
+        .map(([date, sale]) => ({ date, sale }))
+        .sort((a, b) => a.date.localeCompare(b.date));
+      const maxTrendSale = Math.max(1, ...trendRows.map(r => r.sale));
+
+      // Top 5 sales items
+      const top5Items = Array.from(itemTotals.values())
+        .sort((a, b) => b.sale - a.sale)
+        .slice(0, 5);
+
+      const presetBtn = (key, label) => {
+        const active = dashDatePreset === key;
+        return `<button type="button" onclick="setDashboardDatePreset('${key}')" class="px-3 py-1.5 rounded-xl text-xs font-bold transition ${active ? 'bg-blue-600 text-white shadow-sm' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}">${label}</button>`;
+      };
 
       c.innerHTML = `
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+        <!-- Date Filter Bar -->
+        <div class="bg-white rounded-2xl border border-slate-200 p-3.5 sm:p-4 shadow-sm mb-5 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${presetBtn('today', 'Today')}
+            ${presetBtn('this_month', 'This Month')}
+            ${presetBtn('last_month', 'Last Month')}
+            ${presetBtn('custom', 'Custom')}
+          </div>
+          <div class="flex flex-wrap items-center gap-2 text-xs">
+            ${dashDatePreset === 'custom' ? `
+              <input id="dash-from-date" type="date" value="${escapeHtml(range.from)}" class="px-2.5 py-1.5 rounded-xl border border-slate-200">
+              <span class="text-slate-400">to</span>
+              <input id="dash-to-date" type="date" value="${escapeHtml(range.to)}" class="px-2.5 py-1.5 rounded-xl border border-slate-200">
+              <button type="button" onclick="applyDashboardCustomRange()" class="px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold">Apply</button>
+            ` : `<span class="text-slate-500 font-medium">Range: <strong class="text-slate-800">${escapeHtml(range.from)}</strong> → <strong class="text-slate-800">${escapeHtml(range.to)}</strong></span>`}
+          </div>
+        </div>
+
+        <!-- KPI Cards -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-5">
           <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-            <div class="text-xs font-semibold text-slate-500">Sales Today</div>
-            <div class="text-xl font-extrabold text-slate-900 mt-1">${formatLKR(salesToday)}</div>
+            <div class="text-xs font-semibold text-slate-500">Sales (${escapeHtml(range.label)})</div>
+            <div class="text-xl font-extrabold text-slate-900 mt-1">${formatLKR(salesTotal)}</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">${filteredOrders.length} orders</div>
           </div>
           <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
-            <div class="text-xs font-semibold text-slate-500">Cleared Collections Today</div>
-            <div class="text-xl font-extrabold text-emerald-600 mt-1">${formatLKR(colToday)}</div>
+            <div class="text-xs font-semibold text-slate-500">Collections (${escapeHtml(range.label)})</div>
+            <div class="text-xl font-extrabold text-emerald-600 mt-1">${formatLKR(colTotal)}</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">${filteredPayments.length} cleared receipts</div>
           </div>
           <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
             <div class="text-xs font-semibold text-slate-500">Credit Outstanding</div>
             <div class="text-xl font-extrabold text-rose-600 mt-1">${formatLKR(totalOut)}</div>
+            <div class="text-[11px] text-slate-400 mt-0.5">All active shops</div>
           </div>
           <button type="button" onclick="switchTab('purchasing')" class="text-left bg-white rounded-2xl border border-slate-200 hover:border-amber-400 p-4 shadow-sm transition">
             <div class="text-xs font-semibold text-slate-500">Low Stock Alerts</div>
@@ -1496,18 +1677,159 @@
             <div class="text-[11px] text-amber-700 font-semibold mt-1">Open Purchasing Order &rarr;</div>
           </button>
         </div>
+
+        <!-- Sales Trend & Category-wise Sales -->
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-5">
+          <!-- Daily Sales Trend (Calendar Month Bar / Line Chart) -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm">
+            ${(() => {
+              const refDate = new Date((range.to || new Date().toISOString().split('T')[0]) + 'T00:00:00');
+              const year = refDate.getFullYear();
+              const month = refDate.getMonth();
+              const daysInMonth = new Date(year, month + 1, 0).getDate();
+              const ym = `${year}-${String(month + 1).padStart(2, '0')}`;
+              const monthLabel = refDate.toLocaleDateString('en-LK', { month: 'long', year: 'numeric' });
+
+              const monthDailyMap = new Map();
+              orders.forEach(o => {
+                if (o.status === 'Cancelled') return;
+                const d = String(o.date || '');
+                if (!d.startsWith(ym + '-')) return;
+                monthDailyMap.set(d, (monthDailyMap.get(d) || 0) + (Number(o.total) || 0));
+              });
+
+              const dailySeries = [];
+              let monthTotal = 0;
+              for (let day = 1; day <= daysInMonth; day++) {
+                const dateStr = `${ym}-${String(day).padStart(2, '0')}`;
+                const sale = monthDailyMap.get(dateStr) || 0;
+                monthTotal += sale;
+                dailySeries.push({ day, date: dateStr, sale });
+              }
+
+              const maxDaySale = Math.max(1, ...dailySeries.map(d => d.sale));
+              const svgW = 560;
+              const svgH = 190;
+              const padL = 10;
+              const padR = 10;
+              const padT = 14;
+              const padB = 26;
+              const plotW = svgW - padL - padR;
+              const plotH = svgH - padT - padB;
+              const stepX = plotW / Math.max(1, daysInMonth);
+
+              let chartSvg = '';
+              if (dashTrendChartType === 'line') {
+                const pts = dailySeries.map((d, idx) => {
+                  const x = padL + idx * stepX + stepX / 2;
+                  const y = padT + plotH - (d.sale / maxDaySale) * plotH;
+                  return `${x.toFixed(1)},${y.toFixed(1)}`;
+                });
+                const areaPts = [
+                  `${(padL + stepX / 2).toFixed(1)},${(padT + plotH).toFixed(1)}`,
+                  ...pts,
+                  `${(padL + (daysInMonth - 1) * stepX + stepX / 2).toFixed(1)},${(padT + plotH).toFixed(1)}`
+                ].join(' ');
+                const dots = dailySeries
+                  .filter(d => d.sale > 0)
+                  .map(d => {
+                    const x = padL + (d.day - 1) * stepX + stepX / 2;
+                    const y = padT + plotH - (d.sale / maxDaySale) * plotH;
+                    return `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="3" fill="#2563eb"><title>${d.date}: ${formatLKR(d.sale)}</title></circle>`;
+                  }).join('');
+                chartSvg = `
+                  <polygon points="${areaPts}" fill="rgba(37,99,235,0.12)"></polygon>
+                  <polyline fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" points="${pts.join(' ')}"></polyline>
+                  ${dots}
+                `;
+              } else {
+                const barW = Math.max(3, stepX * 0.68);
+                chartSvg = dailySeries.map((d, idx) => {
+                  const h = d.sale > 0 ? Math.max(2, (d.sale / maxDaySale) * plotH) : 0;
+                  const x = padL + idx * stepX + (stepX - barW) / 2;
+                  const y = padT + plotH - h;
+                  return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" fill="${d.sale > 0 ? '#2563eb' : '#e2e8f0'}"><title>${d.date}: ${formatLKR(d.sale)}</title></rect>`;
+                }).join('');
+              }
+
+              const ticks = [1, 5, 10, 15, 20, 25, daysInMonth].filter((v, i, arr) => v <= daysInMonth && arr.indexOf(v) === i);
+              const xLabels = ticks.map(day => {
+                const x = padL + (day - 1) * stepX + stepX / 2;
+                return `<text x="${x.toFixed(1)}" y="${svgH - 6}" text-anchor="middle" font-size="10" fill="#64748b">${day}</text>`;
+              }).join('');
+
+              return `
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div>
+                    <h3 class="font-bold text-slate-900 text-sm">Daily Sales Trend (${escapeHtml(monthLabel)})</h3>
+                    <p class="text-xs text-slate-500">Calendar month total: <strong class="text-slate-800">${formatLKR(monthTotal)}</strong></p>
+                  </div>
+                  <div class="inline-flex rounded-xl bg-slate-100 p-0.5 text-xs font-semibold">
+                    <button type="button" onclick="dashTrendChartType='bar'; renderDashboardView(document.getElementById('app-content'));" class="px-2.5 py-1 rounded-lg transition ${dashTrendChartType === 'bar' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}">Bar</button>
+                    <button type="button" onclick="dashTrendChartType='line'; renderDashboardView(document.getElementById('app-content'));" class="px-2.5 py-1 rounded-lg transition ${dashTrendChartType === 'line' ? 'bg-white text-blue-700 shadow-xs' : 'text-slate-600 hover:text-slate-900'}">Line</button>
+                  </div>
+                </div>
+                <div class="w-full overflow-x-auto">
+                  <svg viewBox="0 0 ${svgW} ${svgH}" class="w-full h-44 min-w-[320px]" role="img" aria-label="Daily sales trend for ${escapeHtml(monthLabel)}">
+                    <line x1="${padL}" y1="${padT + plotH}" x2="${svgW - padR}" y2="${padT + plotH}" stroke="#cbd5e1" stroke-width="1"></line>
+                    ${chartSvg}
+                    ${xLabels}
+                  </svg>
+                </div>
+              `;
+            })()}
+          </div>
+
+          <!-- Category-wise Sales -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-3">
+              <div>
+                <h3 class="font-bold text-slate-900 text-sm">Category-wise Sales</h3>
+                <p class="text-xs text-slate-500">Revenue breakdown by product category</p>
+              </div>
+              <span class="text-xs font-bold text-indigo-700">${categoryRows.length} categories</span>
+            </div>
+            ${categoryRows.length ? `
+              <div class="space-y-2.5">
+                ${categoryRows.map(r => {
+                  const pct = Math.max(4, Math.round((r.sale / maxCatSale) * 100));
+                  const share = salesTotal > 0 ? ((r.sale / salesTotal) * 100).toFixed(1) : '0.0';
+                  return `
+                    <div>
+                      <div class="flex justify-between text-xs mb-1">
+                        <span class="font-semibold text-slate-800">${escapeHtml(r.category)} <span class="text-slate-400 font-normal">(${share}%)</span></span>
+                        <span class="font-bold text-slate-900">${formatLKR(r.sale)}</span>
+                      </div>
+                      <div class="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                        <div class="h-full rounded-full bg-emerald-500" style="width:${pct}%"></div>
+                      </div>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : '<div class="p-6 text-center text-xs text-slate-400">No category sales for this range.</div>'}
+          </div>
+        </div>
+
+        <!-- Top 5 Sales Items -->
         <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm overflow-x-auto">
           <div class="flex items-center justify-between mb-3">
-            <h3 class="font-bold text-slate-900 text-sm">Recent Orders</h3>
-            <button onclick="activeSalesTab='sales_order'; switchTab('sales')" class="text-xs font-semibold text-blue-600 hover:underline">View All</button>
+            <h3 class="font-bold text-slate-900 text-sm">Top 5 Sales Items</h3>
+            <span class="text-[11px] text-slate-500 font-semibold">By revenue</span>
           </div>
           <table class="w-full text-left text-xs">
-            <thead class="bg-slate-50 text-slate-500 uppercase"><tr><th class="p-2.5">Order</th><th class="p-2.5">Date</th><th class="p-2.5">Shop</th><th class="p-2.5">Status</th><th class="p-2.5 text-right">Total</th></tr></thead>
+            <thead class="bg-slate-50 text-slate-500 uppercase">
+              <tr><th class="p-2">#</th><th class="p-2">Item</th><th class="p-2 text-right">Qty</th><th class="p-2 text-right">Sale</th></tr>
+            </thead>
             <tbody class="divide-y divide-slate-100">
-              ${orders.slice(0, 6).map(o => {
-                const sh = (state.shops || []).find(s => s.id === o.shopId);
-                return `<tr><td class="p-2.5 font-bold">${o.id}</td><td class="p-2.5">${o.date}</td><td class="p-2.5">${sh?.name || o.shopId}</td><td class="p-2.5"><span class="px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-semibold">${o.status}</span></td><td class="p-2.5 text-right font-semibold">${formatLKR(o.total)}</td></tr>`;
-              }).join('')}
+              ${top5Items.length ? top5Items.map((it, idx) => `
+                <tr>
+                  <td class="p-2 font-bold text-slate-400">${idx + 1}</td>
+                  <td class="p-2 font-semibold text-slate-900">${it.sku ? `<span class="font-mono text-slate-500 mr-1">${escapeHtml(it.sku)}</span>` : ''}${escapeHtml(it.name)}</td>
+                  <td class="p-2 text-right font-semibold text-slate-700">${it.qty}</td>
+                  <td class="p-2 text-right font-bold text-emerald-700">${formatLKR(it.sale)}</td>
+                </tr>
+              `).join('') : '<tr><td colspan="4" class="p-5 text-center text-slate-400">No item sales in this range.</td></tr>'}
             </tbody>
           </table>
         </div>
@@ -1633,9 +1955,9 @@
                 <h3 class="font-bold text-slate-900">Quotation (${quotes.length})</h3>
                 <p class="text-xs text-slate-500 mt-0.5">Create quotations, print A4 previews, or convert approved quotes into Sales Orders.</p>
               </div>
-              <button type="button" onclick="openQuotationModal()" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition shrink-0">
+              ${canSalesStage('quotesOrders') ? `<button type="button" onclick="openQuotationModal()" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition shrink-0">
                 + New Quotation
-              </button>
+              </button>` : '<span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-xs font-semibold">Quotes Locked</span>'}
             </div>
             <table class="w-full text-left text-xs min-w-[700px]">
               <thead class="bg-slate-50 text-slate-500 uppercase">
@@ -1680,9 +2002,9 @@
                 <h3 class="font-bold text-slate-900">Sales Order (${orders.length})</h3>
                 <p class="text-xs text-slate-500 mt-0.5">Create sales orders, dispatch to Delivery Notes, or cancel pending orders.</p>
               </div>
-              <button type="button" onclick="openOrderModal()" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition shrink-0">
+              ${canSalesStage('quotesOrders') ? `<button type="button" onclick="openOrderModal()" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition shrink-0">
                 + New Sales Order
-              </button>
+              </button>` : '<span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-xs font-semibold">Orders Locked</span>'}
             </div>
             <table class="w-full text-left text-xs min-w-[740px]">
               <thead class="bg-slate-50 text-slate-500 uppercase">
@@ -1712,20 +2034,22 @@
                       <td class="p-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${getOrderStatusBadge(o.status)}">${escapeHtml(o.status)}</span></td>
                       <td class="p-2.5 text-right whitespace-nowrap space-x-1">
                         ${o.status === 'Pending' ? `
-                          <button type="button" onclick="openEditOrderModal('${o.id}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition">Edit</button>
-                          <button type="button" onclick="markOrderFulfilled('${o.id}')" class="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-semibold transition">Fulfilled</button>
-                          <button type="button" onclick="openPartialFulfillModal('${o.id}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white font-semibold transition">Partial Fulfilled</button>
-                          <button type="button" onclick="cancelOrder('${o.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white font-semibold transition">Cancel</button>
+                          ${canSalesStage('quotesOrders') ? `<button type="button" onclick="openEditOrderModal('${o.id}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition">Edit</button>` : ''}
+                          ${canSalesStage('fulfillment') ? `
+                            <button type="button" onclick="markOrderFulfilled('${o.id}')" class="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white font-semibold transition">Fulfilled</button>
+                            <button type="button" onclick="openPartialFulfillModal('${o.id}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white font-semibold transition">Partial Fulfilled</button>
+                          ` : '<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-400 text-[10px] font-semibold">Fulfill: Admin</span>'}
+                          ${canSalesStage('quotesOrders') ? `<button type="button" onclick="cancelOrder('${o.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white font-semibold transition">Cancel</button>` : ''}
                         ` : (o.status === 'Fulfilled' || o.status === 'Partially Fulfilled') ? `
-                          <button type="button" onclick="generateDeliveryNoteFromOrder('${o.id}')" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition">Generate DN</button>
-                          <button type="button" onclick="completeDeliveryWorkflow('${o.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition">Complete Delivery</button>
-                          <button type="button" onclick="cancelOrder('${o.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white font-semibold transition">Cancel</button>
+                          ${canSalesStage('fulfillment') ? `<button type="button" onclick="generateDeliveryNoteFromOrder('${o.id}')" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-semibold transition">Generate DN</button>` : ''}
+                          ${canSalesStage('invoicing') ? `<button type="button" onclick="completeDeliveryWorkflow('${o.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition">Complete Delivery</button>` : '<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-400 text-[10px] font-semibold">Delivery: Admin</span>'}
+                          ${canSalesStage('fulfillment') ? `<button type="button" onclick="cancelOrder('${o.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white font-semibold transition">Cancel</button>` : ''}
                         ` : o.status === 'Dispatched' ? `
-                          <button type="button" onclick="completeDeliveryWorkflow('${o.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition">Complete Delivery</button>
+                          ${canSalesStage('invoicing') ? `<button type="button" onclick="completeDeliveryWorkflow('${o.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold transition">Complete Delivery</button>` : '<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-400 text-[10px] font-semibold">Admin Only</span>'}
                           <button type="button" onclick="openDeliveryNotePrint('${o.id}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white font-semibold transition">Delivery Note</button>
                         ` : o.status === 'Delivered' ? `
                           <button type="button" onclick="openDeliveryNotePrint('${o.id}')" class="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white font-semibold transition">Delivery Note</button>
-                          <button type="button" onclick="openInvoicePrint('${o.id}')" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white font-semibold transition">Invoice</button>
+                          ${canSalesStage('invoicing') ? `<button type="button" onclick="openInvoicePrint('${o.id}')" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white font-semibold transition">Invoice</button>` : '<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-400 text-[10px] font-semibold">Invoice: Admin</span>'}
                         ` : '<span class="text-slate-400">Cancelled</span>'}
                       </td>
                     </tr>
@@ -1908,6 +2232,7 @@
 
 
     function markOrderFulfilled(orderId) {
+      if (!canSalesStage('fulfillment')) return showToast('Fulfillment permission required (Admin only).', 'error');
       const order = (state.orders || []).find(o => o.id === orderId);
       if (!order || order.status !== 'Pending') return;
       const issues = checkOrderStockAvailability(order);
@@ -1935,6 +2260,7 @@
     }
 
     function openPartialFulfillModal(orderId) {
+      if (!canSalesStage('fulfillment')) return showToast('Fulfillment permission required (Admin only).', 'error');
       const order = (state.orders || []).find(o => o.id === orderId);
       if (!order || order.status !== 'Pending') return;
 
@@ -2098,6 +2424,7 @@
     }
 
     function generateDeliveryNoteFromOrder(orderId) {
+      if (!canSalesStage('fulfillment')) return showToast('Delivery Note generation requires Admin fulfillment access.', 'error');
       const order = (state.orders || []).find(o => o.id === orderId);
       if (!order) return showToast('Order not found', 'error');
       if (order.status !== 'Fulfilled' && order.status !== 'Partially Fulfilled' && order.status !== 'Dispatched' && order.status !== 'Delivered') {
@@ -2210,6 +2537,7 @@
     }
 
     function completeDeliveryWorkflow(orderId) {
+      if (!canSalesStage('invoicing')) return showToast('Delivery completion requires Admin invoicing access.', 'error');
       const order = (state.orders || []).find(o => o.id === orderId);
       if (!order || order.status === 'Cancelled') return;
       if (order.status === 'Delivered' && order.salesCompleted) {
@@ -2428,6 +2756,7 @@
     }
 
     function openInvoicePrint(orderId) {
+      if (!canSalesStage('invoicing')) return showToast('Sales Invoice printing requires Admin invoicing access.', 'error');
       const order = (state.orders || []).find(o => o.id === orderId);
       if (!order) return showToast('Order not found', 'error');
       if (!canGenerateSalesInvoice(order)) {
@@ -2861,7 +3190,7 @@
           </div>
 
           <table class="w-full text-left text-xs min-w-[700px]">
-            <thead class="bg-slate-50 text-slate-500 uppercase"><tr><th class="p-2.5">SKU</th><th class="p-2.5">Product</th><th class="p-2.5">Category</th><th class="p-2.5">Cost</th><th class="p-2.5">Retail Price</th><th class="p-2.5">Trade Disc.</th><th class="p-2.5">Free Issue</th><th class="p-2.5 text-right">Actions</th></tr></thead>
+            <thead class="bg-slate-50 text-slate-500 uppercase"><tr><th class="p-2.5">SKU</th><th class="p-2.5">Product</th><th class="p-2.5">Category</th><th class="p-2.5">Cost</th><th class="p-2.5">Retail Price</th><th class="p-2.5 text-right">Actions</th></tr></thead>
             <tbody class="divide-y divide-slate-100">
               ${filteredProducts.length ? filteredProducts.map(p => `<tr class="hover:bg-slate-50/80">
                 <td class="p-2.5 font-mono">${escapeHtml(p.sku)}</td>
@@ -2869,8 +3198,6 @@
                 <td class="p-2.5 text-slate-600">${escapeHtml(p.category || '-')}</td>
                 <td class="p-2.5">${formatLKR(p.cost)}</td>
                 <td class="p-2.5 font-semibold">${formatLKR(p.price)}</td>
-                <td class="p-2.5">${p.tradeDiscountValue > 0 ? (p.tradeDiscountType === 'percent' ? p.tradeDiscountValue + '%' : formatLKR(p.tradeDiscountValue)) : '-'}</td>
-                <td class="p-2.5">${p.freeIssueEnabled ? `Buy ${p.freeIssueBuyQty} Get ${p.freeIssueGetQty} (${p.freeIssueMode === 'same' ? 'X' : 'Y'})` : '-'}</td>
                 <td class="p-2.5 text-right whitespace-nowrap space-x-1">
                   <button onclick="openProductEditModal('${p.id}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-600 hover:text-white text-slate-700 font-semibold transition">Edit</button>
                   <button onclick="confirmRemoveProduct('${p.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white font-semibold transition">Remove</button>
@@ -2910,6 +3237,7 @@
     }
 
     function openAddProductCategoryModal() {
+      if (!canWorkflowStage('products', 'editSku')) return showToast('Add/Edit Categories & SKUs permission required.', 'error');
       const cats = getProductCategories();
       const uomMap = getCategoryUomMap();
       openModal('Add Product Category', `
@@ -2975,6 +3303,7 @@
     }
 
     function openAddProductModal() {
+      if (!canWorkflowStage('products', 'editSku')) return showToast('Add/Edit Categories & SKUs permission required.', 'error');
       const nextNum = (state.products || []).length + 1;
       const defaultSku = `SK-${String(nextNum).padStart(3, '0')}`;
       const cats = getProductCategories();
@@ -3083,6 +3412,7 @@
     }
 
         function openProductEditModal(productId) {
+      if (!canWorkflowStage('products', 'editSku')) return showToast('Add/Edit Categories & SKUs permission required.', 'error');
       const prod = (state.products || []).find(p => p.id === productId);
       if (!prod) return showToast('Product not found', 'error');
 
@@ -3188,6 +3518,7 @@
     }
 
     function confirmRemoveProduct(productId) {
+      if (!canWorkflowStage('products', 'removeSku')) return showToast('Remove Products permission required.', 'error');
       const prod = (state.products || []).find(p => p.id === productId);
       if (!prod) return showToast('Product not found', 'error');
 
@@ -3227,6 +3558,59 @@
       saveState();
       renderCurrentView();
       showToast(`Removed ${prod.sku} from Product Master`);
+    }
+
+    function toggleGlobalCashDiscount() {
+      if (!state.cashDiscountSettings || typeof state.cashDiscountSettings !== 'object') {
+        state.cashDiscountSettings = { globalEnabled: false, globalType: 'percent', globalValue: 2, itemDiscounts: [] };
+      }
+      state.cashDiscountSettings.globalEnabled = !state.cashDiscountSettings.globalEnabled;
+      saveState();
+      renderDiscountsView(document.getElementById('app-content'));
+      showToast(`Global Cash Discount ${state.cashDiscountSettings.globalEnabled ? 'activated' : 'deactivated'}`);
+    }
+
+    function openGlobalCashDiscountModal() {
+      const gcd = state.cashDiscountSettings || { globalEnabled: true, globalType: 'percent', globalValue: 2 };
+      openModal('Global Cash Discount Settings', `
+        <form onsubmit="submitGlobalCashDiscount(event)" class="space-y-4 text-sm">
+          <label class="flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+            <input id="gcd-enabled" type="checkbox" ${gcd.globalEnabled ? 'checked' : ''} class="rounded border-slate-300 text-blue-600">
+            <span>Enable Global Cash Discount</span>
+          </label>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Discount Type</label>
+              <select id="gcd-type" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+                <option value="percent" ${gcd.globalType === 'percent' ? 'selected' : ''}>Percent (%)</option>
+                <option value="fixed" ${gcd.globalType === 'fixed' ? 'selected' : ''}>Fixed (LKR)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Discount Value</label>
+              <input id="gcd-value" type="number" step="0.01" min="0" required value="${Number(gcd.globalValue) || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold">Save Settings</button>
+          </div>
+        </form>
+      `);
+    }
+
+    function submitGlobalCashDiscount(e) {
+      e.preventDefault();
+      state.cashDiscountSettings = {
+        ...(state.cashDiscountSettings || {}),
+        globalEnabled: Boolean(document.getElementById('gcd-enabled')?.checked),
+        globalType: document.getElementById('gcd-type')?.value || 'percent',
+        globalValue: Math.max(0, Number(document.getElementById('gcd-value')?.value) || 0)
+      };
+      saveState();
+      closeModal();
+      renderDiscountsView(document.getElementById('app-content'));
+      showToast('Global Cash Discount settings saved');
     }
 
     function renderDiscountsView(c) {
@@ -3915,13 +4299,13 @@
             </div>
             <div>
               <label class="block text-xs font-bold text-slate-600 mb-1">Credit Limit (LKR)</label>
-              <input id="shop-credit-limit" type="number" min="0" step="0.01" value="${existing ? (Number(existing.creditLimit) || 0) : 50000}"
-                class="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <input id="shop-credit-limit" type="number" min="0" step="0.01" ${isAdminOrSuper() ? '' : 'disabled'} value="${existing ? (Number(existing.creditLimit) || 0) : 50000}"
+                class="w-full px-3 py-2 rounded-xl border border-slate-200 ${isAdminOrSuper() ? '' : 'bg-slate-100 text-slate-500'} focus:outline-none focus:ring-2 focus:ring-blue-500">
             </div>
             <div>
               <label class="block text-xs font-bold text-slate-600 mb-1">Credit Period (Days)</label>
-              <input id="shop-credit-days" type="number" min="0" step="1" value="${existing ? Math.max(0, Number(existing.creditPeriodDays) || 30) : 30}"
-                class="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <input id="shop-credit-days" type="number" min="0" step="1" ${isAdminOrSuper() ? '' : 'disabled'} value="${existing ? Math.max(0, Number(existing.creditPeriodDays) || 30) : 30}"
+                class="w-full px-3 py-2 rounded-xl border border-slate-200 ${isAdminOrSuper() ? '' : 'bg-slate-100 text-slate-500'} focus:outline-none focus:ring-2 focus:ring-blue-500">
             </div>
           </div>
 
@@ -3946,8 +4330,9 @@
       const owner = (document.getElementById('shop-owner')?.value || '').trim();
       const lockedRouteId = getAllowedRouteId();
       const routeId = lockedRouteId || (document.getElementById('shop-route')?.value || (state.routes?.[0]?.id || 'rt-1'));
-      const creditLimit = Math.max(0, Number(document.getElementById('shop-credit-limit')?.value) || 0);
-      const creditPeriodDays = Math.max(0, parseInt(document.getElementById('shop-credit-days')?.value, 10) || 0);
+      const canEditCredit = isAdminOrSuper();
+      const creditLimit = canEditCredit ? Math.max(0, Number(document.getElementById('shop-credit-limit')?.value) || 0) : (existing ? (Number(existing.creditLimit) || 0) : 50000);
+      const creditPeriodDays = canEditCredit ? Math.max(0, parseInt(document.getElementById('shop-credit-days')?.value, 10) || 0) : (existing ? Math.max(0, Number(existing.creditPeriodDays) || 30) : 30);
 
       if (!name || !phone || !address) return showToast('Name, Contact No, and Address are required', 'warning');
 
@@ -4059,9 +4444,9 @@
                 <h3 class="font-bold text-slate-900">Collection (${payments.length})</h3>
                 <p class="text-xs text-slate-500 mt-0.5">Cash and Cheque payments require Admin/Super Admin approval before recording to customer account and reducing outstanding balance.</p>
               </div>
-              <button type="button" onclick="openAddPaymentModal()" class="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition shrink-0">
+              ${canWorkflowStage('collection', 'record') ? `<button type="button" onclick="openAddPaymentModal()" class="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition shrink-0">
                 + Add Payment
-              </button>
+              </button>` : '<span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-xs font-semibold">Payments Locked</span>'}
             </div>
             <table class="w-full text-left text-xs min-w-[780px]">
               <thead class="bg-slate-50 text-slate-500 uppercase">
@@ -4118,6 +4503,7 @@
     }
 
     function openAddPaymentModal() {
+      if (!canWorkflowStage('collection', 'record')) return showToast('Record Payments permission required.', 'error');
       const shops = getVisibleShops();
       if (!shops.length) return showToast('Add a customer (Shop / Retailer) first', 'warning');
 
@@ -4135,6 +4521,7 @@
               <label class="block text-xs font-bold text-slate-600 mb-1">Payment Mode</label>
               <select id="col-mode" required onchange="toggleCollectionChequeField()" class="w-full px-3 py-2 rounded-xl border border-slate-200">
                 <option value="Cash">Cash</option>
+                <option value="Bank Transfer">Bank Transfer</option>
                 <option value="Cheque">Cheque</option>
               </select>
             </div>
@@ -4226,8 +4613,8 @@
     }
 
     function markChequeRealized(paymentId) {
-      if (!isAdminOrSuper()) {
-        return showToast('Only Admin or Super Admin can realize cheques.', 'error');
+      if (!isAdminOrSuper() || !canWorkflowStage('collection', 'approve')) {
+        return showToast('Realize Cheques permission required.', 'error');
       }
       const payment = (state.payments || []).find(p => p.id === paymentId);
       if (!payment || payment.method !== 'Cheque') return;
@@ -4251,8 +4638,8 @@
     }
 
     function markChequeBounced(paymentId) {
-      if (!isAdminOrSuper()) {
-        return showToast('Only Admin or Super Admin can mark cheques as bounced.', 'error');
+      if (!isAdminOrSuper() || !canWorkflowStage('collection', 'approve')) {
+        return showToast('Bounce Cheques permission required.', 'error');
       }
       const payment = (state.payments || []).find(p => p.id === paymentId);
       if (!payment || payment.method !== 'Cheque') return;
@@ -4275,8 +4662,8 @@
     }
 
     function approveCollectionPayment(paymentId) {
-      if (!isAdminOrSuper()) {
-        return showToast('Only Admin or Super Admin can approve payments.', 'error');
+      if (!isAdminOrSuper() || !canWorkflowStage('collection', 'approve')) {
+        return showToast('Approve Payments permission required.', 'error');
       }
       const payment = (state.payments || []).find(p => p.id === paymentId);
       if (!payment || payment.status !== 'Pending') return;
@@ -4369,16 +4756,131 @@
       </div>`;
     }
 
+    function getCustomerCreditSummary(shop) {
+      const shopId = shop.id;
+      const invOrders = (state.orders || []).filter(o =>
+        o.shopId === shopId &&
+        o.status !== 'Cancelled' &&
+        (o.invoiceGenerated || (o.status === 'Delivered' && o.salesCompleted !== false))
+      );
+      const invoiceTotal = invOrders.reduce((s, o) => s + (Number(o.total) || 0), 0);
+
+      const approvedReturns = (state.returns || []).filter(r =>
+        r.shopId === shopId &&
+        r.status === 'Approved'
+      );
+      const returnTotal = approvedReturns.reduce((s, r) => s + (Number(r.amount) || 0), 0);
+
+      const approvedCollections = (state.payments || []).filter(p =>
+        p.shopId === shopId &&
+        (p.status === 'Approved' || p.status === 'Cleared' || p.status === 'Realized')
+      );
+      const collectionTotal = approvedCollections.reduce((s, p) => s + (Number(p.amount) || 0), 0);
+
+      const computedBalance = Math.max(0, invoiceTotal - returnTotal - collectionTotal);
+      const fallbackBalance = Math.max(0, Number(shop.balance) || 0);
+      const netBalance = (invoiceTotal > 0 || returnTotal > 0 || collectionTotal > 0) ? computedBalance : fallbackBalance;
+
+      return {
+        invoiceCount: invOrders.length,
+        invoiceTotal,
+        returnCount: approvedReturns.length,
+        returnTotal,
+        collectionCount: approvedCollections.length,
+        collectionTotal,
+        netBalance
+      };
+    }
+
     function renderOutstandingView(c) {
-      const shops = getVisibleShops().filter(s => (Number(s.balance) || 0) > 0);
-      c.innerHTML = `<div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm overflow-x-auto">
-        <h3 class="font-bold text-slate-900 mb-3">Customer-wise Outstanding (${shops.length} shops)</h3>
-        <table class="w-full text-left text-xs"><thead class="bg-slate-50 text-slate-500 uppercase"><tr><th class="p-2.5">Shop</th><th class="p-2.5">Route</th><th class="p-2.5">Limit</th><th class="p-2.5">Outstanding</th></tr></thead>
-        <tbody class="divide-y divide-slate-100">${shops.map(s => {
-          const rt = (state.routes || []).find(r => r.id === s.routeId);
-          return `<tr><td class="p-2.5 font-semibold">${s.name}</td><td class="p-2.5">${rt?.name || '-'}</td><td class="p-2.5">${formatLKR(s.creditLimit)}</td><td class="p-2.5 font-bold text-rose-600">${formatLKR(s.balance)}</td></tr>`;
-        }).join('')}</tbody></table>
-      </div>`;
+      const allShops = getVisibleShops();
+      const shops = outstandingCustomerFilter === 'all' ? allShops : allShops.filter(s => s.id === outstandingCustomerFilter);
+      const rows = shops.map(shop => {
+        const rt = (state.routes || []).find(r => r.id === shop.routeId);
+        const sum = getCustomerCreditSummary(shop);
+        return { shop, rt, sum };
+      }).filter(x => x.sum.netBalance > 0 || x.sum.invoiceTotal > 0 || x.sum.returnTotal > 0 || x.sum.collectionTotal > 0);
+
+      const totalInvoices = rows.reduce((s, x) => s + x.sum.invoiceTotal, 0);
+      const totalReturns = rows.reduce((s, x) => s + x.sum.returnTotal, 0);
+      const totalCollections = rows.reduce((s, x) => s + x.sum.collectionTotal, 0);
+      const totalOutstanding = rows.reduce((s, x) => s + x.sum.netBalance, 0);
+
+      c.innerHTML = `
+        <div class="space-y-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Total Invoices</div>
+              <div class="text-xl font-extrabold text-slate-900 mt-1">${formatLKR(totalInvoices)}</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Total Approved Returns</div>
+              <div class="text-xl font-extrabold text-amber-700 mt-1">- ${formatLKR(totalReturns)}</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Total Approved Collections</div>
+              <div class="text-xl font-extrabold text-emerald-700 mt-1">- ${formatLKR(totalCollections)}</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Net Outstanding Summary</div>
+              <div class="text-xl font-extrabold text-rose-600 mt-1">${formatLKR(totalOutstanding)}</div>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm overflow-x-auto">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 class="font-bold text-slate-900">Outstanding / Credit Summary (${rows.length} customers)</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Summary per customer: Invoices − Approved Returns − Approved Collections. Click a customer to inspect linked records.</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <label class="text-xs font-bold text-slate-600">Customer:</label>
+                <select onchange="outstandingCustomerFilter=this.value; renderOutstandingView(document.getElementById('app-content'));" class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold">
+                  <option value="all" ${outstandingCustomerFilter === 'all' ? 'selected' : ''}>All Customers (${allShops.length})</option>
+                  ${allShops.map(s => `<option value="${escapeHtml(s.id)}" ${outstandingCustomerFilter === s.id ? 'selected' : ''}>${escapeHtml(s.name)}</option>`).join('')}
+                </select>
+              </div>
+            </div>
+            <table class="w-full text-left text-xs min-w-[820px]">
+              <thead class="bg-slate-50 text-slate-500 uppercase">
+                <tr>
+                  <th class="p-2.5">Customer</th>
+                  <th class="p-2.5">Route</th>
+                  <th class="p-2.5 text-right">Invoices</th>
+                  <th class="p-2.5 text-right">Approved Returns</th>
+                  <th class="p-2.5 text-right">Approved Collections</th>
+                  <th class="p-2.5 text-right">Credit Limit</th>
+                  <th class="p-2.5 text-right">Summary Balance</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${rows.length ? rows.map(({ shop, rt, sum }) => `
+                  <tr class="hover:bg-slate-50/80">
+                    <td class="p-2.5 font-semibold">
+                      <button type="button" onclick="openCustomerInvoicesModal('${shop.id}')" class="text-blue-700 hover:underline text-left">${escapeHtml(shop.name)}</button>
+                    </td>
+                    <td class="p-2.5 text-slate-600">${escapeHtml(rt?.name || '-')}</td>
+                    <td class="p-2.5 text-right font-semibold text-slate-800">
+                      ${formatLKR(sum.invoiceTotal)}
+                      <div class="text-[10px] text-slate-400">${sum.invoiceCount} inv</div>
+                    </td>
+                    <td class="p-2.5 text-right font-semibold text-amber-700">
+                      - ${formatLKR(sum.returnTotal)}
+                      <div class="text-[10px] text-slate-400">${sum.returnCount} ret</div>
+                    </td>
+                    <td class="p-2.5 text-right font-semibold text-emerald-700">
+                      - ${formatLKR(sum.collectionTotal)}
+                      <div class="text-[10px] text-slate-400">${sum.collectionCount} pay</div>
+                    </td>
+                    <td class="p-2.5 text-right text-slate-600">${formatLKR(shop.creditLimit)}</td>
+                    <td class="p-2.5 text-right font-extrabold text-rose-600">${formatLKR(sum.netBalance)}</td>
+                  </tr>
+                `).join('') : '<tr><td colspan="7" class="p-6 text-center text-slate-400">No customer credit summary records found.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
     }
 
     /* ================= MULTI-PRODUCT QUOTATIONS ================= */
@@ -4706,6 +5208,145 @@
       return fromGrn + fromReturns;
     }
 
+    function switchInventoryTab(tab) {
+      activeInventoryTab = tab === 'ledger' ? 'ledger' : 'stock_balance';
+      renderInventoryView(document.getElementById('app-content'));
+    }
+
+    function setInventoryLedgerProductFilter(prodId) {
+      inventoryLedgerProductFilter = prodId || 'all';
+      renderInventoryView(document.getElementById('app-content'));
+    }
+
+    function buildInventoryLedgerRows(productIdFilter = 'all') {
+      const products = state.products || [];
+      const suppliers = state.suppliers || [];
+      const shops = state.shops || [];
+      const events = [];
+
+      // 1. GRN (Stock IN from Suppliers)
+      (state.grns || []).forEach((g, gi) => {
+        if ((g.status || 'Submitted') !== 'Submitted') return;
+        const sup = suppliers.find(s => s.id === g.supplierId);
+        const supName = sup ? sup.name : (g.supplierId || 'Supplier');
+        (g.items || []).forEach((it, ii) => {
+          if (productIdFilter !== 'all' && it.productId !== productIdFilter) return;
+          const prod = products.find(p => p.id === it.productId);
+          events.push({
+            date: g.date || g.submittedAt || '',
+            sortOrder: 1,
+            seq: gi * 100 + ii,
+            type: 'GRN',
+            docNo: g.id + (g.supplierInvoiceNo ? ` (${g.supplierInvoiceNo})` : ''),
+            partyName: supName,
+            productId: it.productId,
+            productName: prod ? prod.name : (it.name || it.productId),
+            qty: Number(it.qty) || 0,
+            freeQty: Number(it.freeQty) || 0,
+            stockDelta: (Number(it.qty) || 0) + (Number(it.freeQty) || 0)
+          });
+        });
+      });
+
+      // 2. Sales Invoices / Delivered Orders (Stock OUT to Customers)
+      (state.orders || []).forEach((o, oi) => {
+        if (o.status === 'Cancelled') return;
+        const isInvoicedOrOut = o.invoiceGenerated || o.status === 'Delivered' || o.stockDeducted;
+        if (!isInvoicedOrOut) return;
+        const sh = shops.find(s => s.id === o.shopId);
+        const custName = sh ? sh.name : (o.shopId || 'Customer');
+        const invNo = o.invoiceNo || o.id.replace(/^ORD-/, 'INV-');
+        (o.items || []).forEach((it, ii) => {
+          const paidMatch = (productIdFilter === 'all' || it.productId === productIdFilter);
+          const sameProdFreeQty = (Array.isArray(it.freeItems) ? it.freeItems : [])
+            .filter(f => f.productId === it.productId)
+            .reduce((s, f) => s + (Number(f.qty) || 0), 0);
+
+          if (paidMatch) {
+            const prod = products.find(p => p.id === it.productId);
+            const paidQty = Number(it.qty) || 0;
+            events.push({
+              date: o.deliveredAt || o.dispatchedAt || o.date || '',
+              sortOrder: 2,
+              seq: oi * 100 + ii,
+              type: 'Invoice',
+              docNo: invNo,
+              partyName: custName,
+              productId: it.productId,
+              productName: prod ? prod.name : (it.name || it.productId),
+              qty: -paidQty,
+              freeQty: -sameProdFreeQty,
+              stockDelta: -(paidQty + sameProdFreeQty)
+            });
+          }
+
+          // Other-product free issues (Buy X Get Free Y)
+          (Array.isArray(it.freeItems) ? it.freeItems : []).forEach((f, fi) => {
+            if (f.productId === it.productId) return;
+            if (productIdFilter !== 'all' && f.productId !== productIdFilter) return;
+            const fProd = products.find(p => p.id === f.productId);
+            const fQty = Number(f.qty) || 0;
+            events.push({
+              date: o.deliveredAt || o.dispatchedAt || o.date || '',
+              sortOrder: 2,
+              seq: oi * 100 + ii + fi + 50,
+              type: 'Invoice (Free)',
+              docNo: invNo,
+              partyName: custName,
+              productId: f.productId,
+              productName: fProd ? fProd.name : (f.name || f.productId),
+              qty: 0,
+              freeQty: -fQty,
+              stockDelta: -fQty
+            });
+          });
+        });
+      });
+
+      // 3. Sales Returns (Approved Returns IN from Customers)
+      (state.returns || []).forEach((r, ri) => {
+        if (r.status !== 'Approved') return;
+        if (productIdFilter !== 'all' && r.productId !== productIdFilter) return;
+        const sh = shops.find(s => s.id === r.shopId);
+        const custName = sh ? sh.name : (r.shopId || 'Customer');
+        const prod = products.find(p => p.id === r.productId);
+        const rnNo = r.returnNoteNo || r.id.replace(/^RET-/, 'RN-');
+        const rQty = Number(r.qty) || 0;
+        const rFree = Number(r.freeIssueQty) || 0;
+        events.push({
+          date: r.approvedAt || r.date || '',
+          sortOrder: 3,
+          seq: ri,
+          type: 'Return',
+          docNo: rnNo + (r.invoiceNo ? ` (${r.invoiceNo})` : ''),
+          partyName: custName,
+          productId: r.productId,
+          productName: prod ? prod.name : r.productId,
+          qty: rQty,
+          freeQty: rFree,
+          stockDelta: rQty + rFree
+        });
+      });
+
+      // Sort chronologically
+      events.sort((a, b) => {
+        const dCmp = String(a.date).localeCompare(String(b.date));
+        if (dCmp !== 0) return dCmp;
+        if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+        return a.seq - b.seq;
+      });
+
+      // Calculate running Stock Balance per product
+      const runningMap = {};
+      return events.map(ev => {
+        const pid = ev.productId;
+        const prev = Number(runningMap[pid]) || 0;
+        const next = prev + (Number(ev.stockDelta) || 0);
+        runningMap[pid] = next;
+        return { ...ev, stockBalance: next };
+      });
+    }
+
     function renderInventoryView(c) {
       const products = state.products || [];
       const lowStockCount = products.filter(p => (Number(p.stock) || 0) <= (Number(p.reorder) || 0)).length;
@@ -4714,7 +5355,108 @@
       const totalExpiredUnits = products.reduce((s, p) => s + getProductExpiredStock(p.id), 0);
       const totalValue = products.reduce((s, p) => s + ((Number(p.stock) || 0) * (Number(p.cost) || 0)), 0);
 
+      const ledgerRows = buildInventoryLedgerRows(inventoryLedgerProductFilter);
+      const invTabsHtml = `
+        <div class="flex flex-wrap gap-2 mb-5 border-b border-slate-200 pb-3">
+          <button type="button" onclick="switchInventoryTab('stock_balance')" class="px-4 py-2 rounded-xl text-xs font-bold transition ${activeInventoryTab === 'stock_balance' ? 'bg-blue-600 text-white shadow-sm' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}">
+            Stock Balance (${products.length} SKUs)
+          </button>
+          <button type="button" onclick="switchInventoryTab('ledger')" class="px-4 py-2 rounded-xl text-xs font-bold transition ${activeInventoryTab === 'ledger' ? 'bg-blue-600 text-white shadow-sm' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}">
+            Inventory Ledger (${ledgerRows.length})
+          </button>
+        </div>
+      `;
+
+      if (activeInventoryTab === 'ledger') {
+        const selProd = inventoryLedgerProductFilter !== 'all' ? products.find(p => p.id === inventoryLedgerProductFilter) : null;
+        c.innerHTML = `
+          ${invTabsHtml}
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm space-y-4">
+            <div class="flex flex-col md:flex-row md:items-end justify-between gap-3">
+              <div>
+                <h3 class="font-bold text-slate-900">Inventory Ledger Report (${ledgerRows.length} entries)</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Linked live to submitted GRNs, Sales Invoices, and Approved Returns.</p>
+              </div>
+              <div class="flex flex-wrap items-end gap-2">
+                <div>
+                  <label for="inv-ledger-prod-filter" class="block text-[11px] font-bold text-slate-600 mb-1">Filter by Product</label>
+                  <select id="inv-ledger-prod-filter" onchange="setInventoryLedgerProductFilter(this.value)"
+                    class="px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 min-w-[220px]">
+                    <option value="all" ${inventoryLedgerProductFilter === 'all' ? 'selected' : ''}>All Products (${products.length})</option>
+                    ${products.map(p => `<option value="${escapeHtml(p.id)}" ${inventoryLedgerProductFilter === p.id ? 'selected' : ''}>${escapeHtml(p.sku)} — ${escapeHtml(p.name)}</option>`).join('')}
+                  </select>
+                </div>
+                ${inventoryLedgerProductFilter !== 'all' ? `
+                  <button type="button" onclick="setInventoryLedgerProductFilter('all')" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold transition">
+                    Reset
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+
+            ${selProd ? `
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div class="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <div class="text-[10px] font-bold uppercase text-slate-500">Selected Product</div>
+                  <div class="font-bold text-slate-900 mt-0.5">${escapeHtml(selProd.sku)} — ${escapeHtml(selProd.name)}</div>
+                </div>
+                <div class="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+                  <div class="text-[10px] font-bold uppercase text-emerald-700">Current Master Stock</div>
+                  <div class="font-extrabold text-emerald-800 mt-0.5">${Number(selProd.stock) || 0} ${escapeHtml(selProd.unit || '')}</div>
+                </div>
+                <div class="bg-blue-50 border border-blue-200 rounded-xl p-3">
+                  <div class="text-[10px] font-bold uppercase text-blue-700">Ledger Closing Balance</div>
+                  <div class="font-extrabold text-blue-800 mt-0.5">${ledgerRows.length ? ledgerRows[ledgerRows.length - 1].stockBalance : 0} ${escapeHtml(selProd.unit || '')}</div>
+                </div>
+              </div>
+            ` : ''}
+
+            <div class="overflow-x-auto">
+              <table class="w-full text-left text-xs min-w-[780px]">
+                <thead class="bg-slate-50 text-slate-500 uppercase">
+                  <tr>
+                    <th class="p-2.5">Date</th>
+                    <th class="p-2.5">GRN / Invoice No</th>
+                    <th class="p-2.5">Type</th>
+                    <th class="p-2.5">Supplier / Customer Name</th>
+                    ${inventoryLedgerProductFilter === 'all' ? '<th class="p-2.5">Product</th>' : ''}
+                    <th class="p-2.5 text-right">Qty</th>
+                    <th class="p-2.5 text-right">Free Qty</th>
+                    <th class="p-2.5 text-right">Stock Balance</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${ledgerRows.length ? ledgerRows.map(r => {
+                    const typeBadge = r.type === 'GRN'
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : r.type.startsWith('Return')
+                        ? 'bg-amber-50 text-amber-800'
+                        : 'bg-blue-50 text-blue-700';
+                    const qtyColor = r.qty > 0 ? 'text-emerald-700' : r.qty < 0 ? 'text-rose-600' : 'text-slate-400';
+                    const freeColor = r.freeQty > 0 ? 'text-emerald-700' : r.freeQty < 0 ? 'text-indigo-700' : 'text-slate-400';
+                    return `
+                      <tr class="hover:bg-slate-50/80">
+                        <td class="p-2.5 whitespace-nowrap">${escapeHtml(r.date || '-')}</td>
+                        <td class="p-2.5 font-mono font-bold text-slate-800">${escapeHtml(r.docNo)}</td>
+                        <td class="p-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${typeBadge}">${escapeHtml(r.type)}</span></td>
+                        <td class="p-2.5 font-medium text-slate-800">${escapeHtml(r.partyName)}</td>
+                        ${inventoryLedgerProductFilter === 'all' ? `<td class="p-2.5 text-slate-600">${escapeHtml(r.productName)}</td>` : ''}
+                        <td class="p-2.5 text-right font-bold ${qtyColor}">${r.qty > 0 ? '+' + r.qty : r.qty}</td>
+                        <td class="p-2.5 text-right font-semibold ${freeColor}">${r.freeQty > 0 ? '+' + r.freeQty : r.freeQty}</td>
+                        <td class="p-2.5 text-right font-extrabold text-slate-900">${r.stockBalance}</td>
+                      </tr>
+                    `;
+                  }).join('') : '<tr><td colspan="8" class="p-6 text-center text-slate-400">No GRN, Invoice, or Return movements found for the selected product.</td></tr>'}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
       c.innerHTML = `
+        ${invTabsHtml}
         <div class="space-y-5">
           <!-- Inventory Summary KPIs -->
           <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -4745,9 +5487,16 @@
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
               <div>
                 <h3 class="font-bold text-slate-900">Stock Balance (${products.length} SKUs)</h3>
-                <p class="text-xs text-slate-500 mt-0.5">Shows Sellable, Damage, and Expired stock separately. Transfer damaged items from Sellable to Damage stock.</p>
+                
               </div>
               <div class="flex flex-wrap gap-2 shrink-0">
+                <button type="button" onclick="exportInventoryStockCSV()" class="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-600 hover:text-white text-emerald-700 border border-emerald-200 text-xs font-semibold transition">
+                  Export Stock
+                </button>
+                <label class="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-600 hover:text-white text-blue-700 border border-blue-200 text-xs font-semibold transition cursor-pointer">
+                  Import Stock
+                  <input type="file" accept=".csv,text/csv" onchange="importInventoryStockCSV(event)" class="hidden">
+                </label>
                 <button onclick="openStockSwitchModal(null, 'sellable_to_damage')" class="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-600 hover:text-white text-rose-700 border border-rose-200 text-xs font-semibold transition">
                   Stock Switch (Sellable ↔ Damage)
                 </button>
@@ -4830,7 +5579,131 @@
       `;
     }
 
+    function csvEscapeCell(val) {
+      const s = String(val ?? '');
+      return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    }
+
+    function parseCSVLine(line) {
+      const out = [];
+      let cur = '';
+      let inQuotes = false;
+      for (let i = 0; i < line.length; i++) {
+        const ch = line[i];
+        if (inQuotes) {
+          if (ch === '"' && line[i + 1] === '"') {
+            cur += '"';
+            i++;
+          } else if (ch === '"') {
+            inQuotes = false;
+          } else {
+            cur += ch;
+          }
+        } else if (ch === '"') {
+          inQuotes = true;
+        } else if (ch === ',') {
+          out.push(cur.trim());
+          cur = '';
+        } else {
+          cur += ch;
+        }
+      }
+      out.push(cur.trim());
+      return out;
+    }
+
+    function exportInventoryStockCSV() {
+      if (!canWorkflowStage('inventory', 'csvIo')) return showToast('Export/Import Stock CSV permission required.', 'error');
+      const products = state.products || [];
+      const headers = ['SKU', 'Product Name', 'Category', 'Unit', 'Sellable Stock', 'Damage Stock', 'Expired Stock', 'Reorder Level', 'Cost Price', 'Retail Price'];
+      const lines = [headers.map(csvEscapeCell).join(',')];
+      products.forEach(p => {
+        lines.push([
+          p.sku || '',
+          p.name || '',
+          p.category || '',
+          p.unit || 'Pkt',
+          Number(p.stock) || 0,
+          Number(p.damagedStock) || 0,
+          getProductExpiredStock(p.id),
+          Number(p.reorder) || 0,
+          Number(p.cost) || 0,
+          Number(p.price) || 0
+        ].map(csvEscapeCell).join(','));
+      });
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `sk_inventory_stock_${new Date().toISOString().split('T')[0]}.csv`;
+      a.click();
+      showToast(`Exported ${products.length} stock rows to CSV`);
+    }
+
+    function importInventoryStockCSV(event) {
+      if (!canWorkflowStage('inventory', 'csvIo')) return showToast('Export/Import Stock CSV permission required.', 'error');
+      const file = event.target?.files?.[0];
+      event.target.value = '';
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const text = String(reader.result || '').replace(/^\uFEFF/, '');
+          const rows = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+          if (rows.length < 2) return showToast('CSV has no data rows', 'warning');
+
+          const headerCols = parseCSVLine(rows[0]).map(h => h.toLowerCase());
+          const idxSku = headerCols.findIndex(h => h === 'sku' || h.includes('sku'));
+          const idxName = headerCols.findIndex(h => h.includes('name') || h.includes('product'));
+          const idxSellable = headerCols.findIndex(h => h.includes('sellable') || h === 'stock' || h === 'qty');
+          const idxDamage = headerCols.findIndex(h => h.includes('damage'));
+          const idxReorder = headerCols.findIndex(h => h.includes('reorder'));
+          const idxCost = headerCols.findIndex(h => h.includes('cost'));
+          const idxPrice = headerCols.findIndex(h => h.includes('retail') || h.includes('price'));
+
+          const products = state.products || [];
+          let updated = 0;
+
+          for (let i = 1; i < rows.length; i++) {
+            const cols = parseCSVLine(rows[i]);
+            const skuVal = idxSku >= 0 ? cols[idxSku] : '';
+            const nameVal = idxName >= 0 ? cols[idxName] : '';
+            const prod = products.find(p =>
+              (skuVal && String(p.sku || '').toLowerCase() === skuVal.toLowerCase()) ||
+              (nameVal && String(p.name || '').toLowerCase() === nameVal.toLowerCase())
+            );
+            if (!prod) continue;
+
+            if (idxSellable >= 0 && cols[idxSellable] !== '' && Number.isFinite(Number(cols[idxSellable]))) {
+              prod.stock = Math.max(0, Number(cols[idxSellable]));
+            }
+            if (idxDamage >= 0 && cols[idxDamage] !== '' && Number.isFinite(Number(cols[idxDamage]))) {
+              prod.damagedStock = Math.max(0, Number(cols[idxDamage]));
+            }
+            if (idxReorder >= 0 && cols[idxReorder] !== '' && Number.isFinite(Number(cols[idxReorder]))) {
+              prod.reorder = Math.max(0, Number(cols[idxReorder]));
+            }
+            if (idxCost >= 0 && cols[idxCost] !== '' && Number.isFinite(Number(cols[idxCost]))) {
+              prod.cost = Math.max(0, Number(cols[idxCost]));
+            }
+            if (idxPrice >= 0 && cols[idxPrice] !== '' && Number.isFinite(Number(cols[idxPrice]))) {
+              prod.price = Math.max(0, Number(cols[idxPrice]));
+            }
+            updated++;
+          }
+
+          if (!updated) return showToast('No matching SKU or Product Name found in CSV', 'warning');
+          saveState();
+          renderCurrentView();
+          showToast(`Imported stock updates for ${updated} SKU(s)`);
+        } catch (err) {
+          showToast('Failed to import stock CSV', 'error');
+        }
+      };
+      reader.readAsText(file);
+    }
+
     function openStockSwitchModal(preselectProductId = null, defaultDirection = 'sellable_to_damage') {
+      if (!canWorkflowStage('inventory', 'stockSwitch')) return showToast('Stock Switch permission required.', 'error');
       const products = state.products || [];
       if (!products.length) return showToast('No products available', 'warning');
 
@@ -4999,47 +5872,6 @@
           </button>
         </div>
       ` : '';
-
-      const supplierMasterHtml = `
-        <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm overflow-x-auto">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-            <div>
-              <h3 class="font-bold text-slate-900">Supplier Master (${suppliers.length})</h3>
-              <p class="text-xs text-slate-500 mt-0.5">Maintain supplier contacts, addresses, and payable balances.</p>
-            </div>
-            <button onclick="openSupplierModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition shrink-0">
-              + Add Supplier
-            </button>
-          </div>
-          <table class="w-full text-left text-xs min-w-[640px]">
-            <thead class="bg-slate-50 text-slate-500 uppercase">
-              <tr>
-                <th class="p-2.5">Supplier</th>
-                <th class="p-2.5">Contact</th>
-                <th class="p-2.5">Phone</th>
-                <th class="p-2.5">Address</th>
-                <th class="p-2.5 text-right">Balance Due</th>
-                <th class="p-2.5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100">
-              ${suppliers.length ? suppliers.map(s => `
-                <tr class="hover:bg-slate-50/80">
-                  <td class="p-2.5 font-semibold text-slate-900">${escapeHtml(s.name)}</td>
-                  <td class="p-2.5">${escapeHtml(s.contact || '-')}</td>
-                  <td class="p-2.5">${escapeHtml(s.phone || '-')}</td>
-                  <td class="p-2.5 text-slate-600">${escapeHtml(s.address || '-')}</td>
-                  <td class="p-2.5 text-right font-bold text-rose-600">${formatLKR(s.balance)}</td>
-                  <td class="p-2.5 text-right whitespace-nowrap space-x-1">
-                    <button onclick="openPurchaseOrderModal('${s.id}', false)" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white font-semibold transition">Create PO</button>
-                    <button onclick="openSupplierModal('${s.id}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-600 hover:text-white text-slate-700 font-semibold transition">Edit</button>
-                  </td>
-                </tr>
-              `).join('') : '<tr><td colspan="6" class="p-6 text-center text-slate-400">No suppliers in Supplier Master.</td></tr>'}
-            </tbody>
-          </table>
-        </div>
-      `;
 
       let tabBodyHtml = '';
 
@@ -5253,7 +6085,6 @@
               </tbody>
             </table>
           </div>
-          ${supplierMasterHtml}
         </div>
       `;
       }
@@ -5263,6 +6094,7 @@
 
 
     function openSupplierModal(supplierId = null) {
+      if (!canWorkflowStage('purchasing', 'createPo')) return showToast('Create POs & Suppliers permission required.', 'error');
       const existing = supplierId ? (state.suppliers || []).find(s => s.id === supplierId) : null;
       const isEdit = Boolean(existing);
       openModal(isEdit ? `Edit Supplier — ${escapeHtml(existing.name)}` : 'Add Supplier to Supplier Master', `
@@ -5316,7 +6148,52 @@
       renderPurchasingView(document.getElementById('app-content'));
     }
 
+    function renderSuppliersView(c) {
+      const suppliers = state.suppliers || [];
+      c.innerHTML = `
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm overflow-x-auto">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+            <div>
+              <h3 class="font-bold text-slate-900">Supplier Master (${suppliers.length})</h3>
+              <p class="text-xs text-slate-500 mt-0.5">Maintain supplier contacts, addresses, and payable balances.</p>
+            </div>
+            <button onclick="openSupplierModal()" class="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition shrink-0">
+              + Add Supplier
+            </button>
+          </div>
+          <table class="w-full text-left text-xs min-w-[640px]">
+            <thead class="bg-slate-50 text-slate-500 uppercase">
+              <tr>
+                <th class="p-2.5">Supplier</th>
+                <th class="p-2.5">Contact</th>
+                <th class="p-2.5">Phone</th>
+                <th class="p-2.5">Address</th>
+                <th class="p-2.5 text-right">Balance Due</th>
+                <th class="p-2.5 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${suppliers.length ? suppliers.map(s => `
+                <tr class="hover:bg-slate-50/80">
+                  <td class="p-2.5 font-semibold text-slate-900">${escapeHtml(s.name)}</td>
+                  <td class="p-2.5">${escapeHtml(s.contact || '-')}</td>
+                  <td class="p-2.5">${escapeHtml(s.phone || '-')}</td>
+                  <td class="p-2.5 text-slate-600">${escapeHtml(s.address || '-')}</td>
+                  <td class="p-2.5 text-right font-bold text-rose-600">${formatLKR(s.balance)}</td>
+                  <td class="p-2.5 text-right whitespace-nowrap space-x-1">
+                    <button onclick="openPurchaseOrderModal('${s.id}', false)" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white font-semibold transition">Create PO</button>
+                    <button onclick="openSupplierModal('${s.id}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-600 hover:text-white text-slate-700 font-semibold transition">Edit</button>
+                  </td>
+                </tr>
+              `).join('') : '<tr><td colspan="6" class="p-6 text-center text-slate-400">No suppliers in Supplier Master.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
     function openPurchaseOrderModal(preselectSupplierId = null, prefillLowStock = false) {
+      if (!canWorkflowStage('purchasing', 'createPo')) return showToast('Create POs & Suppliers permission required.', 'error');
       const suppliers = state.suppliers || [];
       const products = state.products || [];
       if (!suppliers.length) return showToast('Add a supplier in Supplier Master first', 'warning');
@@ -5433,6 +6310,7 @@
     }
 
     function convertPoToGrn(poId) {
+      if (!canWorkflowStage('purchasing', 'grnReturn')) return showToast('Send PO to GRN permission required.', 'error');
       const po = (state.purchaseOrders || []).find(x => x.id === poId);
       if (!po || po.status === 'Received' || po.status === 'Sent to GRN') return;
       const today = new Date().toISOString().split('T')[0];
@@ -5461,6 +6339,7 @@
     }
 
     function openReturnPoModal(poId = null) {
+      if (!canWorkflowStage('purchasing', 'grnReturn')) return showToast('Return PO permission required.', 'error');
       const pos = (state.purchaseOrders || []).filter(p => p.status !== 'Cancelled');
       const suppliers = state.suppliers || [];
       const products = state.products || [];
@@ -5714,6 +6593,7 @@
                 <tr>
                   <th class="p-2.5">Product</th>
                   <th class="p-2.5 text-right">Qty</th>
+                  <th class="p-2.5 text-right">Free Qty</th>
                   <th class="p-2.5 text-right">Unit Cost</th>
                   <th class="p-2.5">Expiry</th>
                   <th class="p-2.5 text-right">Line Total</th>
@@ -5724,11 +6604,12 @@
                   <tr>
                     <td class="p-2.5 font-semibold">${escapeHtml(it.name)}</td>
                     <td class="p-2.5 text-right">${Number(it.qty) || 0}</td>
+                    <td class="p-2.5 text-right font-semibold text-indigo-700">${Number(it.freeQty) || 0}</td>
                     <td class="p-2.5 text-right">${formatLKR(it.cost)}</td>
                     <td class="p-2.5">${escapeHtml(it.expiryDate || '-')}</td>
                     <td class="p-2.5 text-right font-semibold">${formatLKR((Number(it.qty) || 0) * (Number(it.cost) || 0))}</td>
                   </tr>
-                `).join('') : '<tr><td colspan="5" class="p-4 text-center text-slate-400">No items in this GRN.</td></tr>'}
+                `).join('') : '<tr><td colspan="6" class="p-4 text-center text-slate-400">No items in this GRN.</td></tr>'}
               </tbody>
             </table>
           </div>
@@ -5753,6 +6634,7 @@
     }
 
     function openGrnEditModal(grnId) {
+      if (!canWorkflowStage('grn', 'editGrn')) return showToast('Edit Pending GRNs permission required.', 'error');
       const g = (state.grns || []).find(x => x.id === grnId);
       if (!g) return showToast('GRN not found', 'error');
       if ((g.status || 'Submitted') !== 'Pending') return showToast('Submitted GRNs cannot be edited', 'warning');
@@ -5777,19 +6659,21 @@
           <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
             <div class="text-xs font-bold text-slate-700">Received Items <span class="font-normal text-slate-500">(Edit received qty or delete items not received)</span></div>
             <div class="grid grid-cols-12 gap-2 text-[10px] font-bold text-slate-500 uppercase px-1">
-              <span class="col-span-4">Product</span>
+              <span class="col-span-3">Product</span>
               <span class="col-span-2">Qty</span>
+              <span class="col-span-2">Free Qty</span>
               <span class="col-span-2">Cost</span>
-              <span class="col-span-3">Expiry</span>
+              <span class="col-span-2">Expiry</span>
               <span class="col-span-1 text-center">Del</span>
             </div>
             <div id="grn-edit-items-container" class="space-y-2">
               ${(g.items || []).map(it => `
                 <div class="grn-edit-row grid grid-cols-12 gap-2 items-center bg-white border border-slate-200 rounded-lg p-2" data-prod-id="${escapeHtml(it.productId)}" data-prod-name="${escapeHtml(it.name)}">
-                  <div class="col-span-4 text-xs font-semibold text-slate-800 truncate" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
+                  <div class="col-span-3 text-xs font-semibold text-slate-800 truncate" title="${escapeHtml(it.name)}">${escapeHtml(it.name)}</div>
                   <input type="number" min="1" value="${Number(it.qty) || 1}" oninput="recalcGrnEditTotals()" class="col-span-2 grn-edit-qty px-2 py-1 rounded-lg border border-slate-200 text-xs">
+                  <input type="number" min="0" value="${Number(it.freeQty) || 0}" oninput="recalcGrnEditTotals()" class="col-span-2 grn-edit-free-qty px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50/40 text-xs" title="Supplier Free Qty">
                   <input type="number" step="0.01" min="0" value="${Number(it.cost) || 0}" oninput="recalcGrnEditTotals()" class="col-span-2 grn-edit-cost px-2 py-1 rounded-lg border border-slate-200 text-xs">
-                  <input type="date" value="${escapeHtml(it.expiryDate || '')}" class="col-span-3 grn-edit-expiry px-2 py-1 rounded-lg border border-slate-200 text-xs">
+                  <input type="date" value="${escapeHtml(it.expiryDate || '')}" class="col-span-2 grn-edit-expiry px-2 py-1 rounded-lg border border-slate-200 text-xs">
                   <button type="button" onclick="this.closest('.grn-edit-row').remove(); recalcGrnEditTotals();" class="col-span-1 text-rose-500 hover:text-rose-700 font-bold text-base text-center" title="Delete unreceived item">&times;</button>
                 </div>
               `).join('')}
@@ -5835,9 +6719,10 @@
         const productId = r.getAttribute('data-prod-id');
         const name = r.getAttribute('data-prod-name');
         const qty = Math.max(1, Number(r.querySelector('.grn-edit-qty').value) || 1);
+        const freeQty = Math.max(0, Number(r.querySelector('.grn-edit-free-qty')?.value) || 0);
         const cost = Math.max(0, Number(r.querySelector('.grn-edit-cost').value) || 0);
         const expiryDate = r.querySelector('.grn-edit-expiry').value || '';
-        return { productId, name, qty, cost, total: qty * cost, expiryDate, checked: true };
+        return { productId, name, qty, freeQty, cost, total: qty * cost, expiryDate, checked: true };
       });
       const total = items.reduce((s, it) => s + it.total, 0);
       const paid = Math.min(total, Math.max(0, Number(document.getElementById('grn-edit-paid').value) || 0));
@@ -5856,6 +6741,7 @@
     }
 
     function submitGrn(grnId) {
+      if (!canWorkflowStage('grn', 'submitGrn')) return showToast('Submit GRN permission required.', 'error');
       const g = (state.grns || []).find(x => x.id === grnId);
       if (!g) return showToast('GRN not found', 'error');
       if ((g.status || 'Submitted') !== 'Pending') return showToast('This GRN has already been submitted', 'warning');
@@ -5865,7 +6751,8 @@
       (g.items || []).forEach(it => {
         const prod = (state.products || []).find(p => p.id === it.productId);
         if (prod) {
-          prod.stock = (Number(prod.stock) || 0) + (Number(it.qty) || 0);
+          const addedQty = (Number(it.qty) || 0) + (Number(it.freeQty) || 0);
+          prod.stock = (Number(prod.stock) || 0) + addedQty;
           prod.cost = Number(it.cost) || prod.cost;
         }
       });
@@ -5974,15 +6861,17 @@
                 <th class="p-2">SKU / Product</th>
                 <th class="p-2">Reason</th>
                 <th class="p-2 text-right">Return Qty</th>
-                <th class="p-2 text-right">Credit Amount</th>
+                <th class="p-2 text-right">Trade Disc. Rev.</th>
+                <th class="p-2 text-right">Net Credit</th>
               </tr>
             </thead>
             <tbody class="divide-y divide-slate-200 border border-slate-200">
               <tr>
                 <td class="p-2 text-slate-500">1</td>
                 <td class="p-2 font-semibold">${prod ? escapeHtml(prod.sku) + ' — ' : ''}${escapeHtml(prod ? prod.name : ret.productId)}</td>
-                <td class="p-2">${escapeHtml(ret.reason || '-')}</td>
+                <td class="p-2">${escapeHtml(ret.reason || '-')}${ret.isFreeIssue ? ' <span class="text-indigo-700 font-bold">(Free Issue)</span>' : ''}</td>
                 <td class="p-2 text-right font-bold">${Number(ret.qty) || 0}</td>
+                <td class="p-2 text-right font-semibold text-amber-700">${(Number(ret.discountReversed) || 0) > 0 ? '- ' + formatLKR(ret.discountReversed) : '-'}</td>
                 <td class="p-2 text-right font-bold">${formatLKR(ret.amount)}</td>
               </tr>
             </tbody>
@@ -5999,6 +6888,7 @@
     }
 
     function openEditReturnQtyModal(retId) {
+      if (!canWorkflowStage('returns', 'createEdit')) return showToast('Create/Edit Return Notes permission required.', 'error');
       const ret = (state.returns || []).find(r => r.id === retId);
       if (!ret) return showToast('Return record not found', 'error');
       if (ret.status === 'Approved') {
@@ -6093,9 +6983,9 @@
               <h3 class="font-bold text-slate-900">Sales Returns (${returns.length})</h3>
               <p class="text-xs text-slate-500 mt-0.5">Create returns with or without a Sales Invoice. Super Admin or Admin approval adds items back to the appropriate stock bucket (Damage, Expire, or Sellable).</p>
             </div>
-            <button onclick="openReturnModal()" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition shrink-0">
+            ${canWorkflowStage('returns', 'createEdit') ? `<button onclick="openReturnModal()" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition shrink-0">
               + Create Sales Return
-            </button>
+            </button>` : '<span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-xs font-semibold">Returns Locked</span>'}
           </div>
           <table class="w-full text-left text-xs min-w-[820px]">
             <thead class="bg-slate-50 text-slate-500 uppercase">
@@ -6137,7 +7027,7 @@
                     <td class="p-2.5">${refLabel}</td>
                     <td class="p-2.5 font-medium">${sh ? escapeHtml(sh.name) : escapeHtml(r.shopId)}</td>
                     <td class="p-2.5">${pr ? escapeHtml(pr.name) : escapeHtml(r.productId)}</td>
-                    <td class="p-2.5 text-right font-bold">${r.qty}</td>
+                    <td class="p-2.5 text-right font-bold">${Number(r.qty) || 0}${(Number(r.freeIssueQty) || 0) > 0 ? `<div class="text-[10px] text-indigo-700 font-semibold">+${Number(r.freeIssueQty)} free</div>` : ''}</td>
                     <td class="p-2.5">
                       <span class="px-2 py-0.5 rounded-full border text-[10px] font-bold ${reasonBadge}">${escapeHtml(r.reason || '-')}</span>
                       <div class="text-[10px] text-slate-500 mt-0.5">→ ${targetBucket}</div>
@@ -6162,6 +7052,7 @@
     }
 
     function openReturnModal() {
+      if (!canWorkflowStage('returns', 'createEdit')) return showToast('Create/Edit Return Notes permission required.', 'error');
       const shops = getVisibleShops();
       const products = state.products || [];
       const invoicedOrders = getVisibleOrders().filter(o => o.invoiceGenerated || (o.status === 'Delivered' && o.salesCompleted !== false));
@@ -6208,21 +7099,35 @@
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
             <div class="sm:col-span-2">
-              <label class="block text-xs font-bold text-slate-600 mb-1">Product</label>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Product (Paid or Free Issue)</label>
               <select id="ret-prod" required onchange="autoCalcReturnAmount()" class="w-full px-3 py-2 rounded-xl border border-slate-200">${products.map(p => `<option value="${p.id}">${escapeHtml(p.name)} — ${formatLKR(p.price)}</option>`).join('')}</select>
             </div>
             <div>
-              <label class="block text-xs font-bold text-slate-600 mb-1">Qty</label>
-              <input id="ret-qty" type="number" min="1" value="1" required oninput="autoCalcReturnAmount()" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+              <label class="block text-xs font-bold text-slate-600 mb-1">Return Qty</label>
+              <input id="ret-qty" type="number" min="0" value="1" required oninput="autoCalcReturnAmount()" class="w-full px-3 py-2 rounded-xl border border-slate-200">
               <div id="ret-qty-hint" class="text-[11px] text-slate-400 mt-1"></div>
             </div>
+            <div id="ret-free-qty-wrap">
+              <label class="block text-xs font-bold text-indigo-700 mb-1">Free Issue Qty</label>
+              <input id="ret-free-qty" type="number" min="0" value="0" oninput="autoCalcReturnAmount()" class="w-full px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50/40">
+              <div id="ret-free-qty-hint" class="text-[11px] text-indigo-600 mt-1"></div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/70 border border-indigo-200 rounded-xl px-3 py-2">
+            <label class="flex items-center gap-2 text-xs font-semibold text-indigo-900 cursor-pointer">
+              <input id="ret-is-free-issue" type="checkbox" onchange="autoCalcReturnAmount()" class="rounded border-indigo-300 text-indigo-600">
+              <span>Free Issue Return (No customer credit / Rs. 0.00 refund)</span>
+            </label>
+            <span id="ret-free-badge" class="text-[10px] font-bold text-indigo-700"></span>
           </div>
 
           <div>
             <label class="block text-xs font-bold text-slate-600 mb-1">Refund / Credit Amount (LKR)</label>
             <input id="ret-amount" type="number" step="0.01" min="0" required class="w-full px-3 py-2 rounded-xl border border-slate-200">
+            <div id="ret-disc-hint" class="text-[11px] font-semibold text-amber-700 mt-1"></div>
           </div>
 
           <div class="p-3 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-xs">
@@ -6241,15 +7146,22 @@
 
     function getInvoiceReturnableQty(orderId, productId) {
       const order = (state.orders || []).find(o => o.id === orderId);
-      if (!order) return { exists: false, invoicedQty: 0, alreadyReturned: 0, maxReturnable: 0 };
+      if (!order) return { exists: false, invoicedQty: 0, freeQty: 0, totalQty: 0, alreadyReturned: 0, maxReturnable: 0 };
       const item = (order.items || []).find(it => it.productId === productId);
-      if (!item) return { exists: false, invoicedQty: 0, alreadyReturned: 0, maxReturnable: 0 };
-      const invoicedQty = Math.max(0, Number(item.qty) || 0);
+      const freeQty = (order.items || []).reduce((sum, it) => {
+        const fi = Array.isArray(it.freeItems) ? it.freeItems : [];
+        return sum + fi.filter(f => f.productId === productId).reduce((s, f) => s + (Number(f.qty) || 0), 0);
+      }, 0);
+      const paidQty = item ? Math.max(0, Number(item.qty) || 0) : 0;
+      const totalQty = paidQty + freeQty;
+      if (!item && freeQty <= 0) {
+        return { exists: false, invoicedQty: 0, freeQty: 0, totalQty: 0, alreadyReturned: 0, maxReturnable: 0 };
+      }
       const alreadyReturned = (state.returns || [])
         .filter(r => r.orderId === orderId && r.productId === productId && r.status !== 'Rejected')
         .reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
-      const maxReturnable = Math.max(0, invoicedQty - alreadyReturned);
-      return { exists: true, invoicedQty, alreadyReturned, maxReturnable };
+      const maxReturnable = Math.max(0, totalQty - alreadyReturned);
+      return { exists: true, invoicedQty: paidQty, freeQty, totalQty, alreadyReturned, maxReturnable };
     }
 
     function updateReturnQtyLimitHint() {
@@ -6264,16 +7176,17 @@
         const info = getInvoiceReturnableQty(ordId, prodId);
         if (!info.exists) {
           hintEl.className = 'text-[11px] font-semibold text-rose-600 mt-1';
-          hintEl.textContent = 'Selected product is not on this Sales Invoice.';
+          hintEl.textContent = 'Selected product is not on this Sales Invoice (paid or free issue).';
           qtyInput.removeAttribute('max');
         } else {
           qtyInput.max = String(Math.max(1, info.maxReturnable));
+          const breakdown = info.freeQty > 0 ? `Paid: ${info.invoicedQty}, Free: ${info.freeQty}` : `Invoice Qty: ${info.invoicedQty}`;
           if (info.maxReturnable <= 0) {
             hintEl.className = 'text-[11px] font-semibold text-rose-600 mt-1';
-            hintEl.textContent = `Invoiced: ${info.invoicedQty} • Already returned/pending: ${info.alreadyReturned} • Remaining: 0`;
+            hintEl.textContent = `${breakdown} • Returned/Pending: ${info.alreadyReturned} • Remaining: 0`;
           } else {
             hintEl.className = 'text-[11px] font-semibold text-blue-700 mt-1';
-            hintEl.textContent = `Invoice Qty: ${info.invoicedQty} • Returned/Pending: ${info.alreadyReturned} • Max Returnable: ${info.maxReturnable}`;
+            hintEl.textContent = `${breakdown} • Returned/Pending: ${info.alreadyReturned} • Max: ${info.maxReturnable}`;
           }
         }
       } else {
@@ -6312,12 +7225,75 @@
       autoCalcReturnAmount();
     }
 
+    function getInvoiceReturnLinePricing(orderId, productId, qty) {
+      const order = (state.orders || []).find(o => o.id === orderId);
+      const item = order ? (order.items || []).find(it => it.productId === productId) : null;
+      if (!item) return null;
+      const orderedQty = Math.max(1, Number(item.qty) || 1);
+      const unitPrice = Number(item.price) || 0;
+      const lineDiscount = Number(item.discount) || 0;
+      const gross = qty * unitPrice;
+      const discountReversed = Math.min(gross, (lineDiscount / orderedQty) * qty);
+      const netAmount = Math.max(0, gross - discountReversed);
+      return { unitPrice, orderedQty, lineDiscount, gross, discountReversed, netAmount };
+    }
+
     function autoCalcReturnAmount() {
+      const mode = document.querySelector('input[name="ret-ref-mode"]:checked')?.value || 'with_invoice';
+      const ordId = document.getElementById('ret-order')?.value || '';
       const prodId = document.getElementById('ret-prod')?.value;
-      const qty = Math.max(1, Number(document.getElementById('ret-qty')?.value) || 1);
+      const qty = Math.max(0, Number(document.getElementById('ret-qty')?.value) || 0);
+      const freeQtyInput = document.getElementById('ret-free-qty');
+      const freeQty = Math.max(0, Number(freeQtyInput?.value) || 0);
+      const freeQtyHint = document.getElementById('ret-free-qty-hint');
       const prod = (state.products || []).find(p => p.id === prodId);
       const amtEl = document.getElementById('ret-amount');
-      if (amtEl && prod) amtEl.value = (qty * (Number(prod.price) || 0)).toFixed(2);
+      const freeCb = document.getElementById('ret-is-free-issue');
+      const freeBadge = document.getElementById('ret-free-badge');
+      const discHint = document.getElementById('ret-disc-hint');
+
+      if (mode === 'with_invoice' && ordId && prodId) {
+        const info = getInvoiceReturnableQty(ordId, prodId);
+        if (freeQtyHint) {
+          freeQtyHint.textContent = info.freeQty > 0 ? `Inv free: ${info.freeQty}` : 'Optional';
+        }
+        if (info.exists && info.invoicedQty === 0 && info.freeQty > 0 && freeCb) {
+          freeCb.checked = true;
+        }
+      } else if (freeQtyHint) {
+        freeQtyHint.textContent = 'Optional';
+      }
+
+      const isFreeOnly = Boolean(freeCb?.checked) && qty === 0;
+      if (freeBadge) {
+        freeBadge.textContent = (qty === 0 && freeQty > 0) ? 'Free-issue only (Credit = Rs. 0.00)' : (freeQty > 0 ? `+ ${freeQty} free qty (no extra credit)` : '');
+      }
+      if (amtEl) {
+        if (isFreeOnly || (qty === 0 && freeQty > 0)) {
+          amtEl.value = '0.00';
+          amtEl.readOnly = true;
+          if (discHint) discHint.textContent = '';
+        } else {
+          amtEl.readOnly = false;
+          if (mode === 'with_invoice' && ordId && prodId) {
+            const pricing = getInvoiceReturnLinePricing(ordId, prodId, qty);
+            if (pricing) {
+              amtEl.value = pricing.netAmount.toFixed(2);
+              if (discHint) {
+                discHint.textContent = pricing.discountReversed > 0
+                  ? `Gross: ${formatLKR(pricing.gross)} − Trade Discount Reversed: ${formatLKR(pricing.discountReversed)} = Net Credit: ${formatLKR(pricing.netAmount)}`
+                  : '';
+              }
+            } else if (prod) {
+              amtEl.value = (qty * (Number(prod.price) || 0)).toFixed(2);
+              if (discHint) discHint.textContent = '';
+            }
+          } else if (prod) {
+            amtEl.value = (qty * (Number(prod.price) || 0)).toFixed(2);
+            if (discHint) discHint.textContent = '';
+          }
+        }
+      }
       updateReturnQtyLimitHint();
     }
 
@@ -6331,15 +7307,21 @@
       const order = orderId ? (state.orders || []).find(o => o.id === orderId) : null;
       const invoiceNo = order ? (order.invoiceNo || order.id.replace(/^ORD-/, 'INV-')) : null;
       const retProdId = document.getElementById('ret-prod').value;
-      const retQty = Math.max(1, Number(document.getElementById('ret-qty').value) || 1);
+      const retQty = Math.max(0, Number(document.getElementById('ret-qty').value) || 0);
+      const freeIssueQty = Math.max(0, Number(document.getElementById('ret-free-qty')?.value) || 0);
+      const totalReturnQty = retQty + freeIssueQty;
+
+      if (totalReturnQty <= 0) {
+        return showToast('Enter a Return Qty or Free Issue Qty greater than 0.', 'warning');
+      }
 
       if (mode === 'with_invoice' && orderId) {
         const info = getInvoiceReturnableQty(orderId, retProdId);
         if (!info.exists) {
           return showToast('Return blocked: selected product is not on the reference Sales Invoice.', 'error');
         }
-        if (retQty > info.maxReturnable) {
-          return showToast(`Return blocked: Return Qty (${retQty}) cannot exceed remaining invoice qty (${info.maxReturnable} of ${info.invoicedQty}).`, 'error');
+        if (totalReturnQty > info.maxReturnable) {
+          return showToast(`Return blocked: Total return qty (${totalReturnQty}) cannot exceed remaining invoice qty (${info.maxReturnable} of ${info.totalQty}).`, 'error');
         }
       }
 
@@ -6354,8 +7336,16 @@
         invoiceNo,
         shopId: document.getElementById('ret-shop').value,
         productId: document.getElementById('ret-prod').value,
-        qty: Math.max(1, Number(document.getElementById('ret-qty').value) || 1),
+        qty: retQty,
+        freeIssueQty,
         amount: Math.max(0, Number(document.getElementById('ret-amount').value) || 0),
+        isFreeIssue: Boolean(document.getElementById('ret-is-free-issue')?.checked),
+        discountReversed: (!Boolean(document.getElementById('ret-is-free-issue')?.checked) && mode === 'with_invoice' && orderId)
+          ? (getInvoiceReturnLinePricing(orderId, retProdId, retQty)?.discountReversed || 0)
+          : 0,
+        grossAmount: (!Boolean(document.getElementById('ret-is-free-issue')?.checked) && mode === 'with_invoice' && orderId)
+          ? (getInvoiceReturnLinePricing(orderId, retProdId, retQty)?.gross || 0)
+          : Math.max(0, Number(document.getElementById('ret-amount').value) || 0),
         reason: document.getElementById('ret-reason').value,
         status: 'Pending',
         recordedBy: getCurrentSession().name || 'Rep'
@@ -6370,14 +7360,14 @@
     }
 
     function approveReturn(retId) {
-      if (!isAdminOrSuper()) {
-        return showToast('Only Super Admin or Admin can approve sales returns.', 'error');
+      if (!isAdminOrSuper() || !canWorkflowStage('returns', 'approve')) {
+        return showToast('Approve/Reject Returns permission required.', 'error');
       }
       const ret = (state.returns || []).find(r => r.id === retId);
       if (!ret || ret.status !== 'Pending') return;
       const shop = (state.shops || []).find(s => s.id === ret.shopId);
       const prod = (state.products || []).find(p => p.id === ret.productId);
-      const qty = Math.max(1, Number(ret.qty) || 0);
+      const qty = Math.max(0, Number(ret.qty) || 0) + Math.max(0, Number(ret.freeIssueQty) || 0);
 
       if (shop) shop.balance = Math.max(0, (Number(shop.balance) || 0) - (Number(ret.amount) || 0));
 
@@ -6408,8 +7398,8 @@
     }
 
     function rejectReturn(retId) {
-      if (!isAdminOrSuper()) {
-        return showToast('Only Super Admin or Admin can reject sales returns.', 'error');
+      if (!isAdminOrSuper() || !canWorkflowStage('returns', 'approve')) {
+        return showToast('Approve/Reject Returns permission required.', 'error');
       }
       const ret = (state.returns || []).find(r => r.id === retId);
       if (!ret || ret.status !== 'Pending') return;
@@ -6420,9 +7410,365 @@
       showToast(`Return ${ret.id} rejected`, 'warning');
     }
 
+    function recordBankTx(account, direction, amount, ref, note, date = null) {
+      if (!Array.isArray(state.bankTransactions)) state.bankTransactions = [];
+      state.bankTransactions.unshift({
+        id: generateDocId('BNK'),
+        date: date || new Date().toISOString().split('T')[0],
+        account: account === 'bank' ? 'bank' : 'cash',
+        direction: direction === 'in' ? 'in' : 'out',
+        amount: Math.max(0, Number(amount) || 0),
+        ref: ref || '',
+        note: note || ''
+      });
+    }
+
+    function getBankBalances() {
+      const acc = state.bankingAccounts || { cashOpening: 0, bankOpening: 0, bankName: 'Main Bank Account' };
+      const txs = state.bankTransactions || [];
+      let cash = Number(acc.cashOpening) || 0;
+      let bank = Number(acc.bankOpening) || 0;
+      txs.forEach(t => {
+        const amt = Number(t.amount) || 0;
+        const delta = t.direction === 'in' ? amt : -amt;
+        if (t.account === 'bank') bank += delta;
+        else cash += delta;
+      });
+      return { cash, bank, total: cash + bank, bankName: acc.bankName || 'Main Bank Account' };
+    }
+
     function renderAccountingView(c) {
       const revenue = (state.orders || []).filter(o => o.status !== 'Cancelled').reduce((s, o) => s + (Number(o.total) || 0), 0);
-      c.innerHTML = `<div class="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm"><h3 class="font-bold text-slate-900">Accounting &amp; P&amp;L</h3><p class="text-sm font-bold text-emerald-700 mt-2">Total Sales Revenue: ${formatLKR(revenue)}</p></div>`;
+      const expTotal = (state.expenses || []).reduce((s, e) => s + (Number(e.amount) || 0), 0);
+      const bal = getBankBalances();
+      c.innerHTML = `
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-5">
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="text-xs font-semibold text-slate-500">Total Sales Revenue</div>
+            <div class="text-xl font-extrabold text-emerald-700 mt-1">${formatLKR(revenue)}</div>
+          </div>
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="text-xs font-semibold text-slate-500">Total Expenses</div>
+            <div class="text-xl font-extrabold text-rose-600 mt-1">${formatLKR(expTotal)}</div>
+          </div>
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+            <div class="text-xs font-semibold text-slate-500">Cash + Bank Balance</div>
+            <div class="text-xl font-extrabold text-blue-700 mt-1">${formatLKR(bal.total)}</div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderBankingView(c) {
+      const acc = state.bankingAccounts || { cashOpening: 0, bankOpening: 0, bankName: 'Main Bank Account' };
+      const bal = getBankBalances();
+      const txs = state.bankTransactions || [];
+      c.innerHTML = `
+        <div class="space-y-5">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Cash Balance</div>
+              <div class="text-xl font-extrabold text-emerald-700 mt-1">${formatLKR(bal.cash)}</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Bank Balance (${escapeHtml(bal.bankName)})</div>
+              <div class="text-xl font-extrabold text-blue-700 mt-1">${formatLKR(bal.bank)}</div>
+            </div>
+            <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+              <div class="text-xs font-semibold text-slate-500">Total Cash &amp; Bank</div>
+              <div class="text-xl font-extrabold text-slate-900 mt-1">${formatLKR(bal.total)}</div>
+            </div>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm">
+            <h3 class="font-bold text-slate-900 text-sm mb-3">Opening Balances</h3>
+            <form onsubmit="saveBankingOpening(event)" class="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs items-end">
+              <div>
+                <label class="block font-bold text-slate-600 mb-1">Bank Account Name</label>
+                <input id="bnk-name" type="text" value="${escapeHtml(acc.bankName || 'Main Bank Account')}" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+              </div>
+              <div>
+                <label class="block font-bold text-slate-600 mb-1">Cash Opening Balance (LKR)</label>
+                <input id="bnk-cash-open" type="number" step="0.01" value="${Number(acc.cashOpening) || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+              </div>
+              <div>
+                <label class="block font-bold text-slate-600 mb-1">Bank Opening Balance (LKR)</label>
+                <input id="bnk-bank-open" type="number" step="0.01" value="${Number(acc.bankOpening) || 0}" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+              </div>
+              <button type="submit" class="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-bold">Save Opening</button>
+            </form>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm overflow-x-auto">
+            <h3 class="font-bold text-slate-900 text-sm mb-3">Cash &amp; Bank Transactions (${txs.length})</h3>
+            <table class="w-full text-left text-xs min-w-[640px]">
+              <thead class="bg-slate-50 text-slate-500 uppercase">
+                <tr><th class="p-2.5">ID</th><th class="p-2.5">Date</th><th class="p-2.5">Account</th><th class="p-2.5">Type</th><th class="p-2.5">Ref</th><th class="p-2.5">Note</th><th class="p-2.5 text-right">Amount</th></tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${txs.length ? txs.map(t => `
+                  <tr>
+                    <td class="p-2.5 font-mono font-bold">${escapeHtml(t.id)}</td>
+                    <td class="p-2.5">${escapeHtml(t.date)}</td>
+                    <td class="p-2.5 uppercase font-semibold">${escapeHtml(t.account)}</td>
+                    <td class="p-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${t.direction === 'in' ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}">${t.direction === 'in' ? 'IN' : 'OUT'}</span></td>
+                    <td class="p-2.5 font-mono">${escapeHtml(t.ref || '-')}</td>
+                    <td class="p-2.5 text-slate-600">${escapeHtml(t.note || '-')}</td>
+                    <td class="p-2.5 text-right font-bold ${t.direction === 'in' ? 'text-emerald-700' : 'text-rose-600'}">${formatLKR(t.amount)}</td>
+                  </tr>
+                `).join('') : '<tr><td colspan="7" class="p-5 text-center text-slate-400">No bank/cash transactions recorded yet.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function saveBankingOpening(e) {
+      e.preventDefault();
+      state.bankingAccounts = {
+        bankName: (document.getElementById('bnk-name')?.value || 'Main Bank Account').trim(),
+        cashOpening: Number(document.getElementById('bnk-cash-open')?.value) || 0,
+        bankOpening: Number(document.getElementById('bnk-bank-open')?.value) || 0
+      };
+      saveState();
+      renderBankingView(document.getElementById('app-content'));
+      showToast('Banking opening balances saved');
+    }
+
+    function renderExpensesView(c) {
+      const expenses = state.expenses || [];
+      c.innerHTML = `
+        <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm overflow-x-auto">
+          <div class="flex items-center justify-between mb-4">
+            <div>
+              <h3 class="font-bold text-slate-900">Expenses (${expenses.length})</h3>
+              <p class="text-xs text-slate-500 mt-0.5">All expenses automatically deduct from Cash or Bank in the Banking module.</p>
+            </div>
+            <button type="button" onclick="openAddExpenseModal()" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">+ Add Expense</button>
+          </div>
+          <table class="w-full text-left text-xs min-w-[640px]">
+            <thead class="bg-slate-50 text-slate-500 uppercase">
+              <tr><th class="p-2.5">ID</th><th class="p-2.5">Date</th><th class="p-2.5">Category</th><th class="p-2.5">Account</th><th class="p-2.5">Note</th><th class="p-2.5 text-right">Amount</th></tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100">
+              ${expenses.length ? expenses.map(e => `
+                <tr>
+                  <td class="p-2.5 font-mono font-bold">${escapeHtml(e.id)}</td>
+                  <td class="p-2.5">${escapeHtml(e.date)}</td>
+                  <td class="p-2.5 font-semibold">${escapeHtml(e.category)}</td>
+                  <td class="p-2.5 uppercase">${escapeHtml(e.account)}</td>
+                  <td class="p-2.5 text-slate-600">${escapeHtml(e.note || '-')}</td>
+                  <td class="p-2.5 text-right font-bold text-rose-600">${formatLKR(e.amount)}</td>
+                </tr>
+              `).join('') : '<tr><td colspan="6" class="p-5 text-center text-slate-400">No expenses recorded yet.</td></tr>'}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function openAddExpenseModal() {
+      openModal('Add Expense', `
+        <form onsubmit="submitAddExpense(event)" class="space-y-4 text-sm">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Category</label>
+              <input id="exp-cat" type="text" required placeholder="e.g. Fuel, Transport, Utilities" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Pay From Account</label>
+              <select id="exp-acc" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+                <option value="cash">Cash</option>
+                <option value="bank">Bank</option>
+              </select>
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Amount (LKR)</label>
+              <input id="exp-amt" type="number" step="0.01" min="0.01" required class="w-full px-3 py-2 rounded-xl border border-slate-200">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Date</label>
+              <input id="exp-date" type="date" required value="${new Date().toISOString().split('T')[0]}" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Note</label>
+            <input id="exp-note" type="text" placeholder="Optional note" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+          </div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold">Save Expense</button>
+          </div>
+        </form>
+      `);
+    }
+
+    function submitAddExpense(e) {
+      e.preventDefault();
+      const category = (document.getElementById('exp-cat')?.value || 'General').trim();
+      const account = document.getElementById('exp-acc')?.value === 'bank' ? 'bank' : 'cash';
+      const amount = Math.max(0, Number(document.getElementById('exp-amt')?.value) || 0);
+      const date = document.getElementById('exp-date')?.value || new Date().toISOString().split('T')[0];
+      const note = (document.getElementById('exp-note')?.value || '').trim();
+      if (amount <= 0) return showToast('Enter a valid amount', 'warning');
+
+      const exp = { id: generateDocId('EXP'), date, category, account, amount, note };
+      state.expenses.unshift(exp);
+      recordBankTx(account, 'out', amount, exp.id, `${category}${note ? ' - ' + note : ''}`, date);
+      saveState();
+      closeModal();
+      renderExpensesView(document.getElementById('app-content'));
+      showToast('Expense saved & linked to Banking');
+    }
+
+    function renderSupplierPaymentsView(c) {
+      const pays = state.supplierPayments || [];
+      const unrealizedCheques = pays.filter(p => p.method === 'Cheque' && p.status !== 'Realized');
+      const otherPays = pays.filter(p => !(p.method === 'Cheque' && p.status !== 'Realized'));
+
+      c.innerHTML = `
+        <div class="space-y-5">
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm overflow-x-auto">
+            <div class="flex items-center justify-between mb-4">
+              <div>
+                <h3 class="font-bold text-slate-900">Supplier Payments (${otherPays.length})</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Cash, Bank Transfer, and Realized Cheques deduct from Banking and reduce supplier balance.</p>
+              </div>
+              <button type="button" onclick="openAddSupplierPaymentModal()" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold">+ Pay Supplier</button>
+            </div>
+            <table class="w-full text-left text-xs min-w-[680px]">
+              <thead class="bg-slate-50 text-slate-500 uppercase">
+                <tr><th class="p-2.5">ID</th><th class="p-2.5">Date</th><th class="p-2.5">Supplier</th><th class="p-2.5">Mode</th><th class="p-2.5">Ref</th><th class="p-2.5">Status</th><th class="p-2.5 text-right">Amount</th></tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${otherPays.length ? otherPays.map(p => {
+                  const sup = (state.suppliers || []).find(s => s.id === p.supplierId);
+                  return `<tr>
+                    <td class="p-2.5 font-mono font-bold">${escapeHtml(p.id)}</td>
+                    <td class="p-2.5">${escapeHtml(p.date)}</td>
+                    <td class="p-2.5 font-semibold">${escapeHtml(sup?.name || p.supplierId)}</td>
+                    <td class="p-2.5">${escapeHtml(p.method)}</td>
+                    <td class="p-2.5 font-mono">${escapeHtml(p.ref || '-')}</td>
+                    <td class="p-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700">${escapeHtml(p.status)}</span></td>
+                    <td class="p-2.5 text-right font-bold">${formatLKR(p.amount)}</td>
+                  </tr>`;
+                }).join('') : '<tr><td colspan="7" class="p-5 text-center text-slate-400">No cleared/paid supplier payments yet.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="bg-white rounded-2xl border border-amber-200 p-4 sm:p-5 shadow-sm overflow-x-auto">
+            <div class="mb-3">
+              <h3 class="font-bold text-amber-900">Unrealized Supplier Cheques (${unrealizedCheques.length})</h3>
+              <p class="text-xs text-amber-800 mt-0.5">Shown separately until realized in Banking.</p>
+            </div>
+            <table class="w-full text-left text-xs min-w-[680px]">
+              <thead class="bg-amber-50 text-amber-900 uppercase">
+                <tr><th class="p-2.5">ID</th><th class="p-2.5">Date</th><th class="p-2.5">Supplier</th><th class="p-2.5">Cheque No.</th><th class="p-2.5 text-right">Amount</th><th class="p-2.5 text-right">Action</th></tr>
+              </thead>
+              <tbody class="divide-y divide-amber-100">
+                ${unrealizedCheques.length ? unrealizedCheques.map(p => {
+                  const sup = (state.suppliers || []).find(s => s.id === p.supplierId);
+                  return `<tr>
+                    <td class="p-2.5 font-mono font-bold">${escapeHtml(p.id)}</td>
+                    <td class="p-2.5">${escapeHtml(p.date)}</td>
+                    <td class="p-2.5 font-semibold">${escapeHtml(sup?.name || p.supplierId)}</td>
+                    <td class="p-2.5 font-mono">${escapeHtml(p.ref || '-')}</td>
+                    <td class="p-2.5 text-right font-bold text-amber-900">${formatLKR(p.amount)}</td>
+                    <td class="p-2.5 text-right"><button type="button" onclick="realizeSupplierCheque('${p.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-semibold">Realize Cheque</button></td>
+                  </tr>`;
+                }).join('') : '<tr><td colspan="6" class="p-5 text-center text-slate-400">No unrealized supplier cheques.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    function openAddSupplierPaymentModal() {
+      const sups = state.suppliers || [];
+      if (!sups.length) return showToast('Add a supplier first', 'warning');
+      openModal('Pay Supplier', `
+        <form onsubmit="submitSupplierPayment(event)" class="space-y-4 text-sm">
+          <div>
+            <label class="block text-xs font-bold text-slate-600 mb-1">Supplier</label>
+            <select id="sp-sup" required class="w-full px-3 py-2 rounded-xl border border-slate-200">
+              ${sups.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)} (Bal: ${formatLKR(s.balance)})</option>`).join('')}
+            </select>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Mode</label>
+              <select id="sp-mode" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+                <option value="Cash">Cash</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+                <option value="Cheque">Cheque</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Amount (LKR)</label>
+              <input id="sp-amt" type="number" step="0.01" min="0.01" required class="w-full px-3 py-2 rounded-xl border border-slate-200">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Ref / Cheque No.</label>
+              <input id="sp-ref" type="text" placeholder="Optional" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono">
+            </div>
+          </div>
+          <div class="flex justify-end gap-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-blue-600 text-white text-xs font-bold">Record Payment</button>
+          </div>
+        </form>
+      `);
+    }
+
+    function submitSupplierPayment(e) {
+      e.preventDefault();
+      const supplierId = document.getElementById('sp-sup')?.value;
+      const method = document.getElementById('sp-mode')?.value || 'Cash';
+      const amount = Math.max(0, Number(document.getElementById('sp-amt')?.value) || 0);
+      const ref = (document.getElementById('sp-ref')?.value || '').trim();
+      const date = new Date().toISOString().split('T')[0];
+      const sup = (state.suppliers || []).find(s => s.id === supplierId);
+      if (!sup || amount <= 0) return showToast('Invalid supplier or amount', 'warning');
+
+      const isUnrealizedCheque = method === 'Cheque';
+      const rec = {
+        id: generateDocId('SP'),
+        date,
+        supplierId,
+        method,
+        ref,
+        amount,
+        status: isUnrealizedCheque ? 'Unrealized' : 'Paid'
+      };
+      state.supplierPayments.unshift(rec);
+
+      if (!isUnrealizedCheque) {
+        sup.balance = Math.max(0, (Number(sup.balance) || 0) - amount);
+        const acc = method === 'Bank Transfer' ? 'bank' : 'cash';
+        recordBankTx(acc, 'out', amount, rec.id, `Supplier Payment: ${sup.name}`, date);
+      }
+
+      saveState();
+      closeModal();
+      renderSupplierPaymentsView(document.getElementById('app-content'));
+      showToast(isUnrealizedCheque ? 'Supplier cheque recorded as Unrealized' : 'Supplier payment recorded & linked to Banking');
+    }
+
+    function realizeSupplierCheque(spId) {
+      const rec = (state.supplierPayments || []).find(p => p.id === spId);
+      if (!rec || rec.status === 'Realized') return;
+      const sup = (state.suppliers || []).find(s => s.id === rec.supplierId);
+      rec.status = 'Realized';
+      if (sup) sup.balance = Math.max(0, (Number(sup.balance) || 0) - (Number(rec.amount) || 0));
+      recordBankTx('bank', 'out', rec.amount, rec.id, `Realized Supplier Cheque ${rec.ref || ''}`, new Date().toISOString().split('T')[0]);
+      saveState();
+      renderSupplierPaymentsView(document.getElementById('app-content'));
+      showToast('Supplier cheque realized & deducted from Bank');
     }
 
     /* ================= REPORTS MODULE ================= */
@@ -6453,8 +7799,121 @@
           <button onclick="switchReportTab('stockageing')" class="px-4 py-2 rounded-xl text-xs font-bold transition ${activeReportTab === 'stockageing' ? 'bg-blue-600 text-white shadow-sm' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}">
             Stock Ageing Report (${ageingRows.length})
           </button>
+          <button onclick="switchReportTab('sales_return_detail')" class="px-4 py-2 rounded-xl text-xs font-bold transition ${activeReportTab === 'sales_return_detail' ? 'bg-blue-600 text-white shadow-sm' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}">
+            Sales &amp; Return Report
+          </button>
         </div>
       `;
+
+      if (activeReportTab === 'sales_return_detail') {
+        const shopsMap = new Map((state.shops || []).map(s => [s.id, s]));
+        const prodMap = new Map((state.products || []).map(p => [p.id, p]));
+        const lines = [];
+
+        (state.orders || []).filter(o => o.status !== 'Cancelled').forEach(o => {
+          const sh = shopsMap.get(o.shopId);
+          const invNo = o.invoiceNo || o.id.replace(/^ORD-/, 'INV-');
+          (o.items || []).forEach(it => {
+            const pr = prodMap.get(it.productId);
+            const qty = Number(it.qty) || 0;
+            const gross = qty * (Number(it.price) || 0);
+            const disc = Number(it.discount) || 0;
+            const net = Math.max(0, gross - disc);
+            lines.push({
+              date: o.date,
+              docNo: invNo,
+              custCode: sh?.businessRegNo || sh?.id || o.shopId,
+              custName: sh?.name || o.shopId,
+              itemCode: pr?.sku || it.productId,
+              itemName: pr?.name || it.name,
+              qty,
+              gross,
+              disc,
+              net,
+              isFree: false
+            });
+            (Array.isArray(it.freeItems) ? it.freeItems : []).forEach(f => {
+              const fpr = prodMap.get(f.productId);
+              lines.push({
+                date: o.date,
+                docNo: invNo,
+                custCode: sh?.businessRegNo || sh?.id || o.shopId,
+                custName: sh?.name || o.shopId,
+                itemCode: fpr?.sku || f.productId,
+                itemName: `${fpr?.name || f.name} (Free Issue)`,
+                qty: Number(f.qty) || 0,
+                gross: 0,
+                disc: 0,
+                net: 0,
+                isFree: true
+              });
+            });
+          });
+        });
+
+        (state.returns || []).forEach(r => {
+          const sh = shopsMap.get(r.shopId);
+          const pr = prodMap.get(r.productId);
+          const rnNo = r.returnNoteNo || r.id;
+          const qty = -(Number(r.qty) || 0);
+          const gross = -(Number(r.grossAmount) || Number(r.amount) || 0);
+          const disc = -(Number(r.discountReversed) || 0);
+          const net = -(Number(r.amount) || 0);
+          lines.push({
+            date: r.date,
+            docNo: rnNo,
+            custCode: sh?.businessRegNo || sh?.id || r.shopId,
+            custName: sh?.name || r.shopId,
+            itemCode: pr?.sku || r.productId,
+            itemName: `${pr?.name || r.productId} (Return)`,
+            qty,
+            gross,
+            disc,
+            net,
+            isFree: false
+          });
+        });
+
+        c.innerHTML = `
+          ${tabsHtml}
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm overflow-x-auto">
+            <h3 class="font-bold text-slate-900 mb-3">Sales &amp; Return Report (${lines.length} lines)</h3>
+            <table class="w-full text-left text-xs min-w-[980px]">
+              <thead class="bg-slate-50 text-slate-500 uppercase">
+                <tr>
+                  <th class="p-2.5">Date</th>
+                  <th class="p-2.5">Invoice / Return No</th>
+                  <th class="p-2.5">Customer Code</th>
+                  <th class="p-2.5">Customer Name</th>
+                  <th class="p-2.5">Item Code</th>
+                  <th class="p-2.5">Item Name</th>
+                  <th class="p-2.5 text-right">Qty</th>
+                  <th class="p-2.5 text-right">Gross Value</th>
+                  <th class="p-2.5 text-right">Discount Value</th>
+                  <th class="p-2.5 text-right">Net Value</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${lines.length ? lines.map(l => `
+                  <tr class="${l.isFree ? 'bg-indigo-50/40 text-indigo-900' : 'hover:bg-slate-50/80'}">
+                    <td class="p-2.5">${escapeHtml(l.date)}</td>
+                    <td class="p-2.5 font-mono font-bold">${escapeHtml(l.docNo)}</td>
+                    <td class="p-2.5 font-mono">${escapeHtml(l.custCode)}</td>
+                    <td class="p-2.5">${escapeHtml(l.custName)}</td>
+                    <td class="p-2.5 font-mono">${escapeHtml(l.itemCode)}</td>
+                    <td class="p-2.5 font-semibold">${escapeHtml(l.itemName)}</td>
+                    <td class="p-2.5 text-right font-bold">${l.qty}</td>
+                    <td class="p-2.5 text-right">${formatLKR(l.gross)}</td>
+                    <td class="p-2.5 text-right">${formatLKR(l.disc)}</td>
+                    <td class="p-2.5 text-right font-bold">${formatLKR(l.net)}</td>
+                  </tr>
+                `).join('') : '<tr><td colspan="10" class="p-6 text-center text-slate-400">No sales or return lines found.</td></tr>'}
+              </tbody>
+            </table>
+          </div>
+        `;
+        return;
+      }
 
       if (activeReportTab === 'stockageing') {
         c.innerHTML = `
@@ -6590,6 +8049,522 @@
       openPrintOverlay(title, html);
     }
 
+    const ALL_MODULES = [
+      { id: 'dashboard', label: 'Dashboard' },
+      { id: 'sales', label: 'Sales (Quotes, Orders, DN, Invoices)' },
+      { id: 'returns', label: 'Sales Returns' },
+      { id: 'collection', label: 'Collection (Cash & Cheque Approval)' },
+      { id: 'products', label: 'Product Master' },
+      { id: 'discounts', label: 'Trade Discount & Free Issues' },
+      { id: 'inventory', label: 'Inventory & Stock Ledger' },
+      { id: 'purchasing', label: 'Purchasing Orders & Suppliers' },
+      { id: 'grn', label: 'GRN Integration' },
+      { id: 'shops', label: 'Shops & Retailers' },
+      { id: 'collections', label: 'Collections History' },
+      { id: 'outstanding', label: 'Outstanding / Credit Summary' },
+      { id: 'accounting', label: 'Accounting & P&L' },
+      { id: 'reports', label: 'Reports Module' },
+      { id: 'users', label: 'Users & System Access' }
+    ];
+
+    const PERM_ACTIONS = ['view', 'add', 'edit', 'delete', 'approve'];
+    const SALES_WORKFLOW_KEYS = [
+      { key: 'quotesOrders', label: 'Create / Edit Quotations & Sales Orders' },
+      { key: 'fulfillment', label: 'Fulfill, Partial Fulfill & Generate DN' },
+      { key: 'invoicing', label: 'Complete Delivery & Print Sales Invoices' }
+    ];
+
+    function getDefaultSalesWorkflow(role) {
+      const isFull = role === 'superadmin' || role === 'admin';
+      return {
+        quotesOrders: true,
+        fulfillment: isFull,
+        invoicing: isFull
+      };
+    }
+
+    function normalizeSalesWorkflow(user) {
+      const defaults = getDefaultSalesWorkflow(user?.role);
+      const saved = (user?.salesWorkflow && typeof user.salesWorkflow === 'object') ? user.salesWorkflow : {};
+      return {
+        quotesOrders: typeof saved.quotesOrders === 'boolean' ? saved.quotesOrders : defaults.quotesOrders,
+        fulfillment: typeof saved.fulfillment === 'boolean' ? saved.fulfillment : defaults.fulfillment,
+        invoicing: typeof saved.invoicing === 'boolean' ? saved.invoicing : defaults.invoicing
+      };
+    }
+
+    function canSalesStage(stageKey) {
+      const sess = getCurrentSession();
+      if (sess.role === 'superadmin' || sess.role === 'admin') return true;
+      const u = (state.users || []).find(x => x.id === sess.id || x.username === sess.username);
+      const wf = normalizeSalesWorkflow(u || { role: sess.role });
+      return Boolean(wf[stageKey]);
+    }
+
+    const MODULE_WORKFLOW_CONFIG = {
+      returns: {
+        title: 'Returns Workflow Access',
+        stages: [
+          { key: 'createEdit', label: 'Create / Edit Return Notes' },
+          { key: 'approve', label: 'Approve / Reject & Restock' }
+        ],
+        repDefaults: { createEdit: true, approve: false }
+      },
+      collection: {
+        title: 'Collection Workflow Access',
+        stages: [
+          { key: 'record', label: 'Record Payments (Cash / Cheque)' },
+          { key: 'approve', label: 'Approve Cash & Realize/Bounce Cheques' }
+        ],
+        repDefaults: { record: true, approve: false }
+      },
+      purchasing: {
+        title: 'Purchasing Workflow Access',
+        stages: [
+          { key: 'createPo', label: 'Create POs & Suppliers' },
+          { key: 'grnReturn', label: 'Send PO to GRN & Return PO' }
+        ],
+        repDefaults: { createPo: false, grnReturn: false }
+      },
+      grn: {
+        title: 'GRN Workflow Access',
+        stages: [
+          { key: 'editGrn', label: 'Edit Pending GRNs' },
+          { key: 'submitGrn', label: 'Submit GRN (Stock & Balance)' }
+        ],
+        repDefaults: { editGrn: false, submitGrn: false }
+      },
+      inventory: {
+        title: 'Inventory Workflow Access',
+        stages: [
+          { key: 'csvIo', label: 'Export / Import Stock CSV' },
+          { key: 'stockSwitch', label: 'Stock Switch (Sellable ↔ Damage)' }
+        ],
+        repDefaults: { csvIo: false, stockSwitch: false }
+      },
+      products: {
+        title: 'Products Workflow Access',
+        stages: [
+          { key: 'editSku', label: 'Add / Edit Categories & SKUs' },
+          { key: 'removeSku', label: 'Remove Products' }
+        ],
+        repDefaults: { editSku: false, removeSku: false }
+      }
+    };
+
+    function getDefaultWorkflowAccess(role) {
+      const isFull = role === 'superadmin' || role === 'admin';
+      const out = {};
+      Object.entries(MODULE_WORKFLOW_CONFIG).forEach(([modId, cfg]) => {
+        out[modId] = {};
+        cfg.stages.forEach(st => {
+          out[modId][st.key] = isFull ? true : Boolean(cfg.repDefaults[st.key]);
+        });
+      });
+      return out;
+    }
+
+    function normalizeWorkflowAccess(user) {
+      const defaults = getDefaultWorkflowAccess(user?.role);
+      const saved = (user?.workflowAccess && typeof user.workflowAccess === 'object') ? user.workflowAccess : {};
+      const out = {};
+      Object.entries(MODULE_WORKFLOW_CONFIG).forEach(([modId, cfg]) => {
+        const sMod = (saved[modId] && typeof saved[modId] === 'object') ? saved[modId] : {};
+        out[modId] = {};
+        cfg.stages.forEach(st => {
+          out[modId][st.key] = typeof sMod[st.key] === 'boolean' ? sMod[st.key] : defaults[modId][st.key];
+        });
+      });
+      return out;
+    }
+
+    function canWorkflowStage(moduleId, stageKey) {
+      const sess = getCurrentSession();
+      if (sess.role === 'superadmin' || sess.role === 'admin') return true;
+      const u = (state.users || []).find(x => x.id === sess.id || x.username === sess.username);
+      const wf = normalizeWorkflowAccess(u || { role: sess.role });
+      return Boolean(wf?.[moduleId]?.[stageKey]);
+    }
+
+    function getRoleDefaultPermissions(role) {
+      if (role === 'superadmin' || role === 'admin') {
+        return ALL_MODULES.map(m => m.id);
+      }
+      return ['dashboard', 'sales', 'returns', 'collection', 'shops', 'collections', 'outstanding'];
+    }
+
+    function getDefaultActionMatrix(role, moduleList) {
+      const isFull = role === 'superadmin' || role === 'admin';
+      const enabledMods = new Set(Array.isArray(moduleList) ? moduleList : getRoleDefaultPermissions(role));
+      const matrix = {};
+      ALL_MODULES.forEach(m => {
+        const hasMod = enabledMods.has(m.id);
+        matrix[m.id] = {
+          view: hasMod,
+          add: isFull && hasMod,
+          edit: isFull && hasMod,
+          delete: isFull && hasMod,
+          approve: isFull && hasMod
+        };
+      });
+      return matrix;
+    }
+
+    function normalizeUserActionMatrix(user) {
+      const baseMods = Array.isArray(user.permissions) ? user.permissions : getRoleDefaultPermissions(user.role);
+      const defaults = getDefaultActionMatrix(user.role, baseMods);
+      const saved = (user.actionPermissions && typeof user.actionPermissions === 'object') ? user.actionPermissions : {};
+      const out = {};
+      ALL_MODULES.forEach(m => {
+        const s = saved[m.id] || {};
+        out[m.id] = {
+          view: typeof s.view === 'boolean' ? s.view : defaults[m.id].view,
+          add: typeof s.add === 'boolean' ? s.add : defaults[m.id].add,
+          edit: typeof s.edit === 'boolean' ? s.edit : defaults[m.id].edit,
+          delete: typeof s.delete === 'boolean' ? s.delete : defaults[m.id].delete,
+          approve: typeof s.approve === 'boolean' ? s.approve : defaults[m.id].approve
+        };
+      });
+      return out;
+    }
+
+    function hasActionPermission(moduleId, action = 'view') {
+      const sess = getCurrentSession();
+      if (sess.role === 'superadmin' || sess.role === 'admin') return true;
+      const u = (state.users || []).find(x => x.id === sess.id || x.username === sess.username);
+      const matrix = u ? normalizeUserActionMatrix(u) : getDefaultActionMatrix(sess.role, sess.permissions);
+      const row = matrix[moduleId];
+      if (!row) return false;
+      if (action === 'view') return Boolean(row.view || (Array.isArray(sess.permissions) && sess.permissions.includes(moduleId)));
+      return Boolean(row[action]);
+    }
+
+    function openUserPermissionsModal(userId) {
+      const users = state.users || [];
+      const u = users.find(x => x.id === userId);
+      if (!u) return showToast('User not found', 'error');
+      const matrix = normalizeUserActionMatrix(u);
+
+      openModal(`System Access Permissions — ${escapeHtml(u.name || u.username)}`, `
+        <form onsubmit="saveUserPermissions(event, '${escapeHtml(u.id)}')" class="space-y-4 text-sm">
+          <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs">
+            <div>
+              <div class="font-bold text-slate-900">${escapeHtml(u.name || u.username)}</div>
+              <div class="text-slate-500">Username: <span class="font-mono">${escapeHtml(u.username)}</span> • Role: <span class="uppercase font-semibold">${escapeHtml(u.role)}</span></div>
+            </div>
+            <div class="flex flex-wrap gap-1.5">
+              <button type="button" onclick="toggleAllUserPermCheckboxes(true)" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white font-semibold transition">Select All</button>
+              <button type="button" onclick="toggleAllUserPermCheckboxes(false)" class="px-2.5 py-1 rounded-lg bg-slate-200 text-slate-700 hover:bg-slate-300 font-semibold transition">Clear All</button>
+            </div>
+          </div>
+
+          <div class="overflow-x-auto border border-slate-200 rounded-xl max-h-80 overflow-y-auto">
+            <table class="w-full text-left text-xs min-w-[620px]">
+              <thead class="bg-slate-50 text-slate-500 uppercase sticky top-0">
+                <tr>
+                  <th class="p-2.5">Module</th>
+                  <th class="p-2.5 text-center">View</th>
+                  <th class="p-2.5 text-center">Add</th>
+                  <th class="p-2.5 text-center">Edit</th>
+                  <th class="p-2.5 text-center">Delete</th>
+                  <th class="p-2.5 text-center">Approve</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${ALL_MODULES.map(m => {
+                  const r = matrix[m.id] || {};
+                  return `
+                    <tr class="hover:bg-slate-50/80">
+                      <td class="p-2.5 font-semibold text-slate-800">${escapeHtml(m.label)}</td>
+                      ${PERM_ACTIONS.map(act => `
+                        <td class="p-2.5 text-center">
+                          <input type="checkbox"
+                            class="usr-perm-cb rounded border-slate-300 text-blue-600"
+                            data-mod="${escapeHtml(m.id)}"
+                            data-act="${act}"
+                            ${r[act] ? 'checked' : ''}>
+                        </td>
+                      `).join('')}
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="bg-blue-50/60 border border-blue-200 rounded-xl p-3 space-y-2">
+            <div class="text-xs font-bold text-blue-900">Sales Workflow Access</div>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              ${SALES_WORKFLOW_KEYS.map(s => `
+                <label class="flex items-center gap-2 bg-white border border-blue-200 rounded-lg px-2.5 py-2 cursor-pointer text-xs">
+                  <input type="checkbox" class="usr-sales-wf-cb rounded border-slate-300 text-blue-600" data-wf="${s.key}" ${normalizeSalesWorkflow(u)[s.key] ? 'checked' : ''}>
+                  <span class="font-semibold text-slate-800">${escapeHtml(s.label)}</span>
+                </label>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2.5">
+            <div class="text-xs font-bold text-slate-900">Module Workflow Access</div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              ${Object.entries(MODULE_WORKFLOW_CONFIG).map(([modId, cfg]) => {
+                const modWf = normalizeWorkflowAccess(u)[modId] || {};
+                return `
+                  <div class="bg-white border border-slate-200 rounded-lg p-2.5 space-y-1.5">
+                    <div class="text-[11px] font-bold text-slate-800">${escapeHtml(cfg.title)}</div>
+                    ${cfg.stages.map(st => `
+                      <label class="flex items-center gap-2 cursor-pointer text-xs">
+                        <input type="checkbox" class="usr-mod-wf-cb rounded border-slate-300 text-blue-600" data-mod="${modId}" data-stage="${st.key}" ${modWf[st.key] ? 'checked' : ''}>
+                        <span class="text-slate-700">${escapeHtml(st.label)}</span>
+                      </label>
+                    `).join('')}
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm">Save Permissions</button>
+          </div>
+        </form>
+      `);
+    }
+
+    function toggleAllUserPermCheckboxes(checked) {
+      document.querySelectorAll('.usr-perm-cb').forEach(cb => { cb.checked = Boolean(checked); });
+    }
+
+    function saveUserPermissions(e, userId) {
+      e.preventDefault();
+      if (!isAdminOrSuper()) return showToast('Only Admin or Super Admin can update permissions.', 'error');
+      const u = (state.users || []).find(x => x.id === userId);
+      if (!u) return showToast('User not found', 'error');
+
+      const matrix = {};
+      ALL_MODULES.forEach(m => {
+        matrix[m.id] = { view: false, add: false, edit: false, delete: false, approve: false };
+      });
+
+      document.querySelectorAll('.usr-perm-cb').forEach(cb => {
+        const mod = cb.getAttribute('data-mod');
+        const act = cb.getAttribute('data-act');
+        if (matrix[mod] && PERM_ACTIONS.includes(act)) {
+          matrix[mod][act] = Boolean(cb.checked);
+        }
+      });
+
+      const enabledModules = ALL_MODULES
+        .filter(m => {
+          const r = matrix[m.id];
+          return r && (r.view || r.add || r.edit || r.delete || r.approve);
+        })
+        .map(m => m.id);
+
+      const wf = { quotesOrders: false, fulfillment: false, invoicing: false };
+      document.querySelectorAll('.usr-sales-wf-cb').forEach(cb => {
+        const k = cb.getAttribute('data-wf');
+        if (k in wf) wf[k] = Boolean(cb.checked);
+      });
+      const modWf = getDefaultWorkflowAccess('rep');
+      Object.keys(modWf).forEach(k => {
+        Object.keys(modWf[k]).forEach(sk => { modWf[k][sk] = false; });
+      });
+      document.querySelectorAll('.usr-mod-wf-cb').forEach(cb => {
+        const m = cb.getAttribute('data-mod');
+        const st = cb.getAttribute('data-stage');
+        if (modWf[m] && st in modWf[m]) modWf[m][st] = Boolean(cb.checked);
+      });
+      u.salesWorkflow = wf;
+      u.workflowAccess = modWf;
+      u.actionPermissions = matrix;
+      u.permissions = enabledModules;
+
+      // If updating the currently signed-in user, refresh session permissions too
+      const sess = getCurrentSession();
+      if (sess && sess.id === u.id) {
+        sess.permissions = enabledModules;
+        try {
+          if (sessionStorage.getItem(AUTH_KEY)) sessionStorage.setItem(AUTH_KEY, JSON.stringify(sess));
+          if (localStorage.getItem(AUTH_KEY)) localStorage.setItem(AUTH_KEY, JSON.stringify(sess));
+        } catch (err) {}
+      }
+
+      saveState();
+      closeModal();
+      renderNav();
+      renderCurrentView();
+      showToast(`Updated system access for ${u.name || u.username}`);
+    }
+
+    function openAddUserModal() {
+      if (!isAdminOrSuper()) return showToast('Only Admin or Super Admin can add users.', 'error');
+      const routes = state.routes || [];
+      openModal('Add New User', `
+        <form onsubmit="submitAddUser(event)" class="space-y-4 text-sm">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Full Name</label>
+              <input id="new-usr-name" type="text" required placeholder="e.g. Nimal Perera" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Username</label>
+              <input id="new-usr-username" type="text" required placeholder="e.g. nimal" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono">
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Password</label>
+              <input id="new-usr-password" type="password" required placeholder="Set password" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Role</label>
+              <select id="new-usr-role" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+                <option value="rep">Sales Rep (Rep)</option>
+                <option value="admin">Admin</option>
+                ${isSuperAdmin() ? '<option value="superadmin">Super Admin</option>' : ''}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Assigned Route</label>
+              <select id="new-usr-route" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+                <option value="">All Routes</option>
+                ${routes.map(r => `<option value="${escapeHtml(r.id)}">${escapeHtml(r.name)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm">Create User</button>
+          </div>
+        </form>
+      `);
+    }
+
+    function submitAddUser(e) {
+      e.preventDefault();
+      if (!isAdminOrSuper()) return showToast('Only Admin or Super Admin can add users.', 'error');
+      if (!Array.isArray(state.users)) state.users = [];
+      const name = (document.getElementById('new-usr-name')?.value || '').trim();
+      const username = (document.getElementById('new-usr-username')?.value || '').trim().toLowerCase();
+      const password = (document.getElementById('new-usr-password')?.value || '').trim();
+      const role = document.getElementById('new-usr-role')?.value || 'rep';
+      const routeId = document.getElementById('new-usr-route')?.value || null;
+
+      if (!name || !username || !password) return showToast('Name, username, and password are required.', 'warning');
+      if (state.users.some(u => String(u.username || '').toLowerCase() === username)) {
+        return showToast(`Username "${username}" already exists.`, 'error');
+      }
+
+      const defaultPerms = getRoleDefaultPermissions(role);
+      const newUser = {
+        id: generateDocId('USR'),
+        name,
+        username,
+        password,
+        role,
+        routeId: routeId || null,
+        active: true,
+        permissions: defaultPerms,
+        actionPermissions: getDefaultActionMatrix(role, defaultPerms)
+      };
+
+      state.users.unshift(newUser);
+      saveState();
+      closeModal();
+      renderNav();
+      renderCurrentView();
+      showToast(`Added user "${name}" (${username})`);
+    }
+
+    function openEditUserModal(userId) {
+      if (!isAdminOrSuper()) return showToast('Only Admin or Super Admin can edit users.', 'error');
+      const u = (state.users || []).find(x => x.id === userId);
+      if (!u) return showToast('User not found', 'error');
+      const routes = state.routes || [];
+
+      openModal(`Edit User — ${escapeHtml(u.name || u.username)}`, `
+        <form onsubmit="submitEditUser(event, '${escapeHtml(u.id)}')" class="space-y-4 text-sm">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Full Name</label>
+              <input id="edit-usr-name" type="text" required value="${escapeHtml(u.name || '')}" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Username</label>
+              <input id="edit-usr-username" type="text" required value="${escapeHtml(u.username || '')}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono">
+            </div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Password</label>
+              <input id="edit-usr-password" type="text" required value="${escapeHtml(u.password || '')}" class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono">
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Role</label>
+              <select id="edit-usr-role" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+                <option value="rep" ${u.role === 'rep' ? 'selected' : ''}>Sales Rep (Rep)</option>
+                <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>Admin</option>
+                ${isSuperAdmin() || u.role === 'superadmin' ? `<option value="superadmin" ${u.role === 'superadmin' ? 'selected' : ''}>Super Admin</option>` : ''}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-600 mb-1">Assigned Route</label>
+              <select id="edit-usr-route" class="w-full px-3 py-2 rounded-xl border border-slate-200">
+                <option value="">All Routes</option>
+                ${routes.map(r => `<option value="${escapeHtml(r.id)}" ${u.routeId === r.id ? 'selected' : ''}>${escapeHtml(r.name)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold">Cancel</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm">Save User</button>
+          </div>
+        </form>
+      `);
+    }
+
+    function submitEditUser(e, userId) {
+      e.preventDefault();
+      if (!isAdminOrSuper()) return showToast('Only Admin or Super Admin can edit users.', 'error');
+      const u = (state.users || []).find(x => x.id === userId);
+      if (!u) return showToast('User not found', 'error');
+
+      const name = (document.getElementById('edit-usr-name')?.value || '').trim();
+      const username = (document.getElementById('edit-usr-username')?.value || '').trim().toLowerCase();
+      const password = (document.getElementById('edit-usr-password')?.value || '').trim();
+      const role = document.getElementById('edit-usr-role')?.value || u.role;
+      const routeId = document.getElementById('edit-usr-route')?.value || null;
+
+      if (!name || !username || !password) return showToast('Name, username, and password are required.', 'warning');
+      if ((state.users || []).some(x => x.id !== userId && String(x.username || '').toLowerCase() === username)) {
+        return showToast(`Username "${username}" already exists.`, 'error');
+      }
+
+      u.name = name;
+      u.username = username;
+      u.password = password;
+      u.role = role;
+      u.routeId = routeId || null;
+
+      saveState();
+      closeModal();
+      renderNav();
+      renderCurrentView();
+      showToast(`Updated user "${name}"`);
+    }
+
+    function toggleUserActive(userId) {
+      if (!isAdminOrSuper()) return showToast('Only Admin or Super Admin can change user status.', 'error');
+      const u = (state.users || []).find(x => x.id === userId);
+      if (!u) return showToast('User not found', 'error');
+      u.active = (u.active === false) ? true : false;
+      saveState();
+      renderCurrentView();
+      showToast(`${u.name || u.username} ${u.active ? 'enabled' : 'disabled'}`);
+    }
+
     function renderUsersView(c) {
       const users = state.users || [];
       const routes = state.routes || [];
@@ -6600,7 +8575,7 @@
 
       c.innerHTML = `
         <div class="space-y-5">
-          <!-- License Info & Super Admin Key Generator -->
+          <!-- License Info -->
           <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
               <div>
@@ -6623,311 +8598,84 @@
               </div>
               <div class="bg-slate-50 border border-slate-200 rounded-xl p-3">
                 <div class="text-[10px] font-bold text-slate-500 uppercase">Expiry Date</div>
-                <div class="font-bold text-slate-900 mt-1">${lic?.expiryDate || '-'}</div>
+                <div class="font-bold text-slate-900 mt-1">${escapeHtml(lic?.expiryDate || '-')}</div>
               </div>
               <div class="bg-slate-50 border border-slate-200 rounded-xl p-3">
                 <div class="text-[10px] font-bold text-slate-500 uppercase">Days Remaining</div>
-                <div class="font-bold ${daysLeft <= 7 ? 'text-amber-600' : 'text-slate-900'} mt-1">${lic ? `${daysLeft} days` : '0 days'}</div>
+                <div class="font-extrabold text-blue-700 mt-1">${daysLeft} day${daysLeft === 1 ? '' : 's'}</div>
               </div>
             </div>
-
-            ${isSuperAdmin() ? `
-              <div class="mt-4 pt-4 border-t border-slate-200">
-                <h4 class="text-xs font-bold text-slate-800 uppercase tracking-wider mb-2">Super Admin: Generate Business Name License Key</h4>
-                <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-                  <div class="md:col-span-3">
-                    <label class="block text-[11px] font-semibold text-slate-600 mb-1">Customer Business Name</label>
-                    <input id="keygen-business-name" type="text" placeholder="e.g. Saman Distributors" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs">
-                  </div>
-                  <div class="md:col-span-3">
-                    <label class="block text-[11px] font-semibold text-slate-600 mb-1">Expiry Date</label>
-                    <input id="keygen-expiry" type="date" value="${new Date(Date.now() + 365 * 86400000).toISOString().split('T')[0]}" class="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs">
-                  </div>
-                  <div class="md:col-span-2">
-                    <button type="button" onclick="handleGenerateClientKey()" class="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition">Generate</button>
-                  </div>
-                  <div class="md:col-span-4 flex gap-1.5">
-                    <input id="keygen-output" type="text" readonly placeholder="SKSL-..." class="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono">
-                    <button type="button" onclick="copyGeneratedKey()" class="px-2.5 py-2 rounded-xl bg-slate-200 hover:bg-blue-600 hover:text-white text-slate-700 text-xs font-bold shrink-0">Copy</button>
-                  </div>
-                </div>
-                <div class="flex flex-wrap gap-1.5 mt-2.5">
-                  <button type="button" onclick="setKeyGenPreset('7d')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold">7 Days Demo</button>
-                  <button type="button" onclick="setKeyGenPreset('1m')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold">1 Month</button>
-                  <button type="button" onclick="setKeyGenPreset('6m')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold">6 Months</button>
-                  <button type="button" onclick="setKeyGenPreset('1y')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold">1 Year</button>
-                  <button type="button" onclick="setKeyGenPreset('lifetime')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold">Lifetime</button>
-                </div>
-              </div>
-            ` : ''}
           </div>
 
+          <!-- User Accounts & System Access Permissions -->
           <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-sm overflow-x-auto">
-          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-            <div>
-              <h3 class="font-bold text-slate-900">Users &amp; System Access (${users.length})</h3>
-              <p class="text-xs text-slate-500 mt-0.5">Create accounts, assign roles &amp; route locks, and control module permissions.</p>
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+              <div>
+                <h3 class="font-bold text-slate-900">User Accounts &amp; System Access Permissions (${users.length})</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Configure module-level permissions per user. Changes update sidebar navigation immediately.</p>
+              </div>
+              ${canManage ? `
+                <button type="button" onclick="openAddUserModal()" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition shrink-0">
+                  + Add User
+                </button>
+              ` : ''}
             </div>
-            ${canManage ? `
-              <button onclick="openUserModal()" class="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-sm transition shrink-0">
-                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-                <span>+ New User</span>
-              </button>
-            ` : ''}
-          </div>
-          <table class="w-full text-left text-xs min-w-[680px]">
-            <thead class="bg-slate-50 text-slate-500 uppercase">
-              <tr>
-                <th class="p-2.5">Username</th>
-                <th class="p-2.5">Name</th>
-                <th class="p-2.5">Role</th>
-                <th class="p-2.5">Route Lock</th>
-                <th class="p-2.5">Access</th>
-                <th class="p-2.5">Status</th>
-                <th class="p-2.5 text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-slate-100">
-              ${users.map(u => {
-                const rt = routes.find(r => r.id === u.routeId);
-                const roleBadge = u.role === 'superadmin'
-                  ? 'bg-purple-100 text-purple-700'
-                  : u.role === 'admin'
-                    ? 'bg-indigo-100 text-indigo-700'
-                    : 'bg-blue-50 text-blue-700';
-                const accessText = (u.role === 'superadmin' || u.role === 'admin')
-                  ? 'All Modules'
-                  : `${(u.permissions || []).length} modules`;
-                const isProtected = u.role === 'superadmin' || u.username === 'super admin' || u.username === 'distributor';
-                const canEditThis = canManage && (isSuperAdmin() || u.role !== 'superadmin');
-                return `
-                  <tr class="hover:bg-slate-50/80">
-                    <td class="p-2.5 font-mono font-bold text-slate-900">${u.username}</td>
-                    <td class="p-2.5 font-medium text-slate-800">${u.name}</td>
-                    <td class="p-2.5"><span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${roleBadge}">${u.role}</span></td>
-                    <td class="p-2.5 text-slate-600">${rt ? rt.name : 'All Routes'}</td>
-                    <td class="p-2.5 text-slate-600">${accessText}</td>
-                    <td class="p-2.5">
-                      <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${u.active === false ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700'}">
-                        ${u.active === false ? 'Disabled' : 'Active'}
-                      </span>
-                    </td>
-                    <td class="p-2.5 text-right whitespace-nowrap space-x-1">
-                      ${canEditThis ? `
-                        <button onclick="openUserModal('${u.id}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-blue-600 hover:text-white text-slate-700 font-semibold transition">Edit</button>
-                        ${!isProtected ? `
-                          <button onclick="toggleUserActive('${u.id}')" class="px-2.5 py-1 rounded-lg ${u.active === false ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white' : 'bg-amber-50 text-amber-700 hover:bg-amber-600 hover:text-white'} font-semibold transition">
-                            ${u.active === false ? 'Enable' : 'Disable'}
+            <table class="w-full text-left text-xs min-w-[740px]">
+              <thead class="bg-slate-50 text-slate-500 uppercase">
+                <tr>
+                  <th class="p-2.5">User</th>
+                  <th class="p-2.5">Username</th>
+                  <th class="p-2.5">Role</th>
+                  <th class="p-2.5">Assigned Route</th>
+                  <th class="p-2.5">Modules Enabled</th>
+                  <th class="p-2.5">Status</th>
+                  <th class="p-2.5 text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-slate-100">
+                ${users.map(u => {
+                  const rt = routes.find(r => r.id === u.routeId);
+                  const perms = Array.isArray(u.permissions) ? u.permissions : getRoleDefaultPermissions(u.role);
+                  return `
+                    <tr class="hover:bg-slate-50/80">
+                      <td class="p-2.5 font-semibold text-slate-900">${escapeHtml(u.name || u.username)}</td>
+                      <td class="p-2.5 font-mono text-slate-600">${escapeHtml(u.username)}</td>
+                      <td class="p-2.5 uppercase text-[11px] font-bold text-indigo-700">${escapeHtml(u.role)}</td>
+                      <td class="p-2.5 text-slate-600">${rt ? escapeHtml(rt.name) : 'All Routes'}</td>
+                      <td class="p-2.5 font-semibold text-slate-700">${perms.length} / ${ALL_MODULES.length}</td>
+                      <td class="p-2.5">
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${u.active !== false ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}">
+                          ${u.active !== false ? 'Active' : 'Disabled'}
+                        </span>
+                      </td>
+                      <td class="p-2.5 text-right whitespace-nowrap space-x-1">
+                        ${canManage ? `
+                          <button type="button" onclick="openEditUserModal('${escapeHtml(u.id)}')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition">Edit</button>
+                          <button type="button" onclick="openUserPermissionsModal('${escapeHtml(u.id)}')" class="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 hover:bg-blue-600 hover:text-white font-semibold transition">Permissions</button>
+                          <button type="button" onclick="toggleUserActive('${escapeHtml(u.id)}')" class="px-2.5 py-1 rounded-lg ${u.active !== false ? 'bg-amber-50 text-amber-700 hover:bg-amber-600 hover:text-white' : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white'} font-semibold transition">
+                            ${u.active !== false ? 'Disable' : 'Enable'}
                           </button>
-                          <button onclick="deleteUserAccount('${u.id}')" class="px-2.5 py-1 rounded-lg bg-rose-50 text-rose-700 hover:bg-rose-600 hover:text-white font-semibold transition">Delete</button>
-                        ` : ''}
-                      ` : '<span class="text-slate-400">Protected</span>'}
-                    </td>
-                  </tr>
-                `;
-              }).join('')}
-            </tbody>
-          </table>
+                        ` : '<span class="text-slate-400">Read Only</span>'}
+                      </td>
+                    </tr>
+                  `;
+                }).join('')}
+              </tbody>
+            </table>
           </div>
         </div>
       `;
     }
 
-    const ALL_MODULES = [
-      { id: 'dashboard', label: 'Dashboard' },
-      { id: 'sales', label: 'Sales' },
-      { id: 'returns', label: 'Sales Returns' },
-      { id: 'collection', label: 'Collection' },
-      { id: 'products', label: 'Product Master' },
-      { id: 'discounts', label: 'Trade Discount' },
-      { id: 'inventory', label: 'Inventory' },
-      { id: 'purchasing', label: 'Purchasing Order' },
-      { id: 'grn', label: 'GRN Integration' },
-      { id: 'shops', label: 'Shops & Retailers' },
-      { id: 'collections', label: 'Collections & Credit' },
-      { id: 'outstanding', label: 'Outstanding / Credit' },
-      { id: 'accounting', label: 'Accounting & P&L' },
-      { id: 'reports', label: 'Reports Module' },
-      { id: 'users', label: 'Users & Access' }
-    ];
-
-    function openUserModal(userId = null) {
-      const existing = userId ? (state.users || []).find(u => u.id === userId) : null;
-      const isEdit = Boolean(existing);
-      const perms = existing ? (existing.permissions || []) : ['dashboard', 'orders', 'quotations', 'shops', 'collections', 'outstanding', 'returns'];
-      const routes = state.routes || [];
-      const currentRole = existing ? existing.role : 'rep';
-
-      openModal(isEdit ? `Edit User — ${existing.username}` : 'Create New User Account', `
-        <form onsubmit="submitUserForm(event, '${isEdit ? existing.id : ''}')" class="space-y-4 text-sm">
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label class="block text-xs font-bold text-slate-600 mb-1">Username</label>
-              <input id="usr-username" type="text" required value="${existing ? (currentRole === 'superadmin' ? 'super admin' : existing.username) : ''}" ${currentRole === 'superadmin' ? 'readonly' : ''} placeholder="e.g. nuwan"
-                class="w-full px-3 py-2 rounded-xl border border-slate-200 ${currentRole === 'superadmin' ? 'bg-slate-100 text-slate-500' : ''}">
-            </div>
-            <div>
-              <label class="block text-xs font-bold text-slate-600 mb-1">Password</label>
-              <input id="usr-password" type="text" required value="${existing ? existing.password : ''}" placeholder="Enter password"
-                class="w-full px-3 py-2 rounded-xl border border-slate-200">
-            </div>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label class="block text-xs font-bold text-slate-600 mb-1">Display Name</label>
-              <input id="usr-name" type="text" required value="${existing ? existing.name : ''}" placeholder="e.g. Nuwan Silva"
-                class="w-full px-3 py-2 rounded-xl border border-slate-200">
-            </div>
-            <div>
-              <label class="block text-xs font-bold text-slate-600 mb-1">Role</label>
-              <select id="usr-role" onchange="handleUserRoleChange()" class="w-full px-3 py-2 rounded-xl border border-slate-200" ${currentRole === 'superadmin' && existing ? 'disabled' : ''}>
-                <option value="rep" ${currentRole === 'rep' ? 'selected' : ''}>Sales Rep (Route-locked)</option>
-                <option value="manager" ${currentRole === 'manager' ? 'selected' : ''}>Manager</option>
-                <option value="accountant" ${currentRole === 'accountant' ? 'selected' : ''}>Accountant</option>
-                <option value="storekeeper" ${currentRole === 'storekeeper' ? 'selected' : ''}>Storekeeper</option>
-                <option value="admin" ${currentRole === 'admin' ? 'selected' : ''}>Distributor Admin</option>
-                ${isSuperAdmin() ? `<option value="superadmin" ${currentRole === 'superadmin' ? 'selected' : ''}>Super Admin (Full Control)</option>` : ''}
-              </select>
-            </div>
-          </div>
-          <div>
-            <label class="block text-xs font-bold text-slate-600 mb-1">Assigned Route (optional, used for Sales Rep lock)</label>
-            <select id="usr-route" class="w-full px-3 py-2 rounded-xl border border-slate-200">
-              <option value="">All Routes (No Lock)</option>
-              ${routes.map(r => `<option value="${r.id}" ${existing?.routeId === r.id ? 'selected' : ''}>${r.name} (${r.rep})</option>`).join('')}
-            </select>
-          </div>
-          <div>
-            <div class="flex items-center justify-between mb-2">
-              <label class="block text-xs font-bold text-slate-600">System Access Permissions</label>
-              <div class="space-x-2 text-xs">
-                <button type="button" onclick="setAllUserPerms(true)" class="text-blue-600 font-semibold hover:underline">Select All</button>
-                <button type="button" onclick="setAllUserPerms(false)" class="text-slate-500 font-semibold hover:underline">Clear</button>
-              </div>
-            </div>
-            <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 bg-slate-50 p-3 rounded-xl border border-slate-200 max-h-48 overflow-y-auto">
-              ${ALL_MODULES.map(m => `
-                <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                  <input type="checkbox" class="usr-perm-cb rounded border-slate-300 text-blue-600" value="${m.id}" ${perms.includes(m.id) ? 'checked' : ''}>
-                  <span>${m.label}</span>
-                </label>
-              `).join('')}
-            </div>
-          </div>
-          <div class="flex justify-end gap-2 pt-2">
-            <button type="button" onclick="closeModal()" class="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50">Cancel</button>
-            <button type="submit" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm">
-              ${isEdit ? 'Save Changes' : 'Create User'}
-            </button>
-          </div>
-        </form>
-      `);
-    }
-
-    function setAllUserPerms(checked) {
-      document.querySelectorAll('.usr-perm-cb').forEach(cb => { cb.checked = checked; });
-    }
-
-    function handleUserRoleChange() {
-      const roleEl = document.getElementById('usr-role');
-      const usernameEl = document.getElementById('usr-username');
-      if (!roleEl || !usernameEl) return;
-      if (roleEl.value === 'superadmin') {
-        usernameEl.value = 'super admin';
-        usernameEl.readOnly = true;
-        usernameEl.classList.add('bg-slate-100', 'text-slate-500');
-      } else {
-        if (usernameEl.value === 'super admin') usernameEl.value = '';
-        usernameEl.readOnly = false;
-        usernameEl.classList.remove('bg-slate-100', 'text-slate-500');
-      }
-    }
-
-    function submitUserForm(e, editId) {
-      e.preventDefault();
-      const roleEl = document.getElementById('usr-role');
-      const role = roleEl.disabled ? 'superadmin' : roleEl.value;
-      const username = role === 'superadmin'
-        ? 'super admin'
-        : (document.getElementById('usr-username').value || '').trim().toLowerCase();
-      const password = (document.getElementById('usr-password').value || '').trim();
-      const name = (document.getElementById('usr-name').value || '').trim();
-      const routeId = document.getElementById('usr-route').value || null;
-      const permissions = Array.from(document.querySelectorAll('.usr-perm-cb:checked')).map(cb => cb.value);
-
-      if (!username || !password || !name) return showToast('Please fill all required fields', 'warning');
-
-      if (!Array.isArray(state.users)) state.users = [];
-      const duplicate = state.users.find(u => u.username.toLowerCase() === username && u.id !== editId);
-      if (duplicate) return showToast('Username already exists', 'error');
-
-      if (editId) {
-        const idx = state.users.findIndex(u => u.id === editId);
-        if (idx >= 0) {
-          state.users[idx] = {
-            ...state.users[idx],
-            username,
-            password,
-            name,
-            role,
-            routeId,
-            permissions: (role === 'superadmin' || role === 'admin') ? ALL_MODULES.map(m => m.id) : permissions
-          };
-          saveState();
-          closeModal();
-          renderUsersView(document.getElementById('app-content'));
-          showToast(`User "${username}" updated`);
-        }
-      } else {
-        state.users.push({
-          id: 'usr-' + Date.now(),
-          username,
-          password,
-          name,
-          role,
-          routeId,
-          active: true,
-          permissions: (role === 'superadmin' || role === 'admin') ? ALL_MODULES.map(m => m.id) : permissions
-        });
-        saveState();
-        closeModal();
-        renderUsersView(document.getElementById('app-content'));
-        showToast(`User "${username}" created`);
-      }
-    }
-
-    function toggleUserActive(userId) {
-      const u = (state.users || []).find(x => x.id === userId);
-      if (!u || u.role === 'superadmin' || u.username === 'super admin' || u.username === 'distributor') return;
-      u.active = u.active === false ? true : false;
-      saveState();
-      renderUsersView(document.getElementById('app-content'));
-      showToast(`User "${u.username}" ${u.active ? 'enabled' : 'disabled'}`);
-    }
-
-    function deleteUserAccount(userId) {
-      const u = (state.users || []).find(x => x.id === userId);
-      if (!u || u.role === 'superadmin' || u.username === 'super admin' || u.username === 'distributor') return;
-      state.users = state.users.filter(x => x.id !== userId);
-      saveState();
-      renderUsersView(document.getElementById('app-content'));
-      showToast(`User "${u.username}" deleted`);
-    }
-
-    window.addEventListener('DOMContentLoaded', () => {
+    // Initialize app on load
+    (function initApp() {
+      const badge = document.getElementById('today-date-badge');
+      if (badge) badge.textContent = new Date().toLocaleDateString('en-LK', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
       loadState();
-      const dateBadge = document.getElementById('today-date-badge');
-      if (dateBadge) {
-        dateBadge.textContent = new Date().toLocaleDateString('en-LK', { weekday: 'short', year: 'numeric', month: 'short', day: 'numeric' });
+      if (checkLicenseGate()) {
+        checkAuthScreen();
       }
-      setCloudStatus('Offline (Local)', 'amber');
-      checkLicenseGate();
-      checkAuthScreen();
-      // Auto-start cloud sync if enabled in this browser
-      if (typeof window.initCloudSync === 'function') {
-        window.initCloudSync();
-      }
-    });
+    })();
   </script>
 
   <!-- Firebase Cloud Configuration -->
