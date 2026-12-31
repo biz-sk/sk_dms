@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SK System Solution — Distribution Management System</title>
-  <script type="text/javascript" src="https://gc.kes.v2.scr.kaspersky-labs.com/7EA5E9BB-55E1-4C31-9C21-4943DDFED2E4/main.js?attr=5pjgE1rEWZquKr-FNtmSeQZTidSjCj3yMpT6MLddx5KElKudW7CiPpidZFXaQuGSDeQ4E0TPzYXupO5G3A9p3jIYiObxI533yBTBoUidsgRJ0PRUH2XCdkMfQVcRkGhy6fTecvmkPDH2ZLQKSA3qPAx5oUPP9w5yVIpQPRlLdzbNmMporuYckKtMVod2JNpio1qNBzZzozTCRUJDjvs-9CcQdnqpVjQyiinxqz0NqfQdX08HSCoRHKoAX1PcB5qQmI8fMZkXhVJ-fbY-ocyAMXpUG-7uFjixeROpoE3RBadVzEUhvZ_g9mwrcFhZYgs-I8eou1G06--j-ofH3KRQK3RDZ3v2JMVsZ2Sh02flmO1NIYVul5oYTpHcSd4MURIC" charset="UTF-8"></script><script src="https://cdn.tailwindcss.com"></script>
+  <script type="text/javascript" src="https://gc.kes.v2.scr.kaspersky-labs.com/7EA5E9BB-55E1-4C31-9C21-4943DDFED2E4/main.js?attr=YyztGkRReRs6HK65yHGqrwNwnjhooHT0Y_mDyntfsKgt7VEPLHUn-yQQbD5jB2P9XWEmSnI6YdjN2KgIMiRq4MlPSM2OQ5p0Cdndwy19R1-wdQWWRyZJ-OjGNxDwQ_HOybTru4KGiiZsxdmIshBArf6Q9q_K76MUqJixD8hhx7e6otiRWUYBx5rNN0zMxHwZm4YvH7-RkriqitTtM7feepLeP5U_C0dWmWyDHV_9TTZm3H2a-suNVrChezLeJvVLhFJjyoddtkvTzjzJscD-9hvbFPJTF19H9OrvAC09ul2fieuTATizNjtYHNV5n7ctv7s1mbJalQ6CQg1uZEb6snzMMSayyLTtq-G1Eh3ELpskW6Bjq5fQGpdy4UN6YRj6" charset="UTF-8"></script><script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
     /* Base typography & scrollbar */
@@ -186,10 +186,10 @@
             <input type="file" accept=".json" onchange="importBackupJSON(event)" class="hidden">
           </label>
         </div>
-        <button onclick="resetDemoData()" class="w-full px-2 py-1.5 text-[11px] text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 rounded-lg transition">
+        <button data-superadmin-only="true" onclick="resetDemoData()" class="w-full px-2 py-1.5 text-[11px] text-slate-400 hover:text-amber-300 hover:bg-slate-800/80 rounded-lg transition">
           Reset Sample Data
         </button>
-        <button onclick="openClearDemoDataConfirm()" class="w-full px-2 py-1.5 text-[11px] text-rose-300 hover:text-white hover:bg-rose-600/80 rounded-lg transition">
+        <button data-superadmin-only="true" onclick="openClearDemoDataConfirm()" class="w-full px-2 py-1.5 text-[11px] text-rose-300 hover:text-white hover:bg-rose-600/80 rounded-lg transition">
           Clear All Demo Data
         </button>
         <button onclick="handleLogout()" class="w-full px-2 py-2 text-xs font-semibold text-rose-300 hover:text-white bg-rose-950/60 hover:bg-rose-600 rounded-lg transition flex items-center justify-center gap-1.5 mt-1">
@@ -1414,6 +1414,9 @@
     }
 
     function resetDemoData() {
+      if (!isSuperAdmin()) {
+        return showToast('Only Super Admin can reset sample data.', 'error');
+      }
       state = getSeedData();
       saveState();
       renderNav();
@@ -1422,6 +1425,9 @@
     }
 
     function openClearDemoDataConfirm() {
+      if (!isSuperAdmin()) {
+        return showToast('Only Super Admin can clear demo data.', 'error');
+      }
       const overlay = document.getElementById('confirm-overlay');
       const titleEl = document.getElementById('confirm-title');
       const msgEl = document.getElementById('confirm-message');
@@ -1449,6 +1455,9 @@
     }
 
     function clearAllDemoData() {
+      if (!isSuperAdmin()) {
+        return showToast('Only Super Admin can clear demo data.', 'error');
+      }
       // Preserve the primary Super Admin account so the customer can still sign in
       const existingAdmin = (state.users || []).find(u => u.role === 'superadmin' || u.username === 'super admin' || u.username === 'distributor') || getSeedData().users[0];
       const freshAdmin = {
@@ -9248,7 +9257,7 @@
       projectId: "sk-dms-cloud",
       storageBucket: "sk-dms-cloud.firebasestorage.app",
       messagingSenderId: "380898499998",
-      appId: "1:380898499998:web:49c9b7cf685610d19fca8f"
+      appId: "Y1:380898499998:web:49c9b7cf685610d19fca8f"
     };
 
     const hasRealConfig = firebaseConfig.apiKey && !firebaseConfig.apiKey.startsWith("YOUR_") && firebaseConfig.projectId && !firebaseConfig.projectId.startsWith("YOUR_");
@@ -9297,6 +9306,9 @@
             if (remoteData && typeof remoteData === 'object') {
               state = normalizeState(remoteData);
               try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+              if (remoteData.licenseInfo && typeof applyRemoteLicenseInfo === 'function') {
+                applyRemoteLicenseInfo(remoteData.licenseInfo);
+              }
               if (typeof setCloudStatus === 'function') setCloudStatus("Cloud Live", "emerald");
               if (typeof renderNav === 'function') renderNav();
               if (typeof renderCurrentView === 'function') renderCurrentView();
@@ -9314,7 +9326,11 @@
         try {
           const wsId = getWsId();
           if (wsId !== activeWsId) subscribeWorkspace(wsId);
-          await setDoc(doc(db, "workspaces", wsId), newState, { merge: true });
+          const localLic = (typeof getStoredLicense === 'function') ? getStoredLicense() : null;
+          const payloadToSave = (localLic && localLic.key && (!newState.licenseInfo || !newState.licenseInfo.key))
+            ? { ...newState, licenseInfo: { ...localLic, workspaceId: wsId } }
+            : newState;
+          await setDoc(doc(db, "workspaces", wsId), payloadToSave, { merge: true });
           if (typeof setCloudStatus === 'function') setCloudStatus("Cloud Synced", "emerald");
         } catch (e) {
           if (typeof setCloudStatus === 'function') setCloudStatus("Offline (Local)", "amber");
@@ -9338,6 +9354,140 @@
 
       subscribeWorkspace(activeWsId);
     }
+  
+    /* ================= SUPER ADMIN ONLY RESET / CLEAR GUARD (v70) ================= */
+    function applySuperAdminResetVisibility() {
+      const allowed = typeof isSuperAdmin === 'function' ? isSuperAdmin() : false;
+      document.querySelectorAll('[data-superadmin-only="true"]').forEach(el => {
+        el.classList.toggle('hidden', !allowed);
+      });
+    }
+
+    (function hookSuperAdminResetGuards() {
+      const origRenderNav = typeof renderNav === 'function' ? renderNav : null;
+      if (origRenderNav) {
+        renderNav = function() {
+          origRenderNav();
+          applySuperAdminResetVisibility();
+        };
+      }
+      const origCheckAuth = typeof checkAuthScreen === 'function' ? checkAuthScreen : null;
+      if (origCheckAuth) {
+        checkAuthScreen = function() {
+          origCheckAuth();
+          applySuperAdminResetVisibility();
+        };
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', applySuperAdminResetVisibility);
+      } else {
+        applySuperAdminResetVisibility();
+      }
+    })();
+
+  
+    /* ================= FIRESTORE LICENSE SYNC FOR NEW DEVICES (v71) ================= */
+    const WORKSPACE_ID_KEY = 'sk_dms_workspace_id_v1';
+
+    function getActiveWorkspaceId() {
+      try {
+        const params = new URLSearchParams(window.location.search || '');
+        const qWs = (params.get('ws') || '').trim();
+        if (qWs) {
+          localStorage.setItem(WORKSPACE_ID_KEY, qWs);
+          return qWs;
+        }
+        return localStorage.getItem(WORKSPACE_ID_KEY) || 'default_workspace';
+      } catch (e) {
+        return 'default_workspace';
+      }
+    }
+
+    function applyRemoteLicenseInfo(licInfo) {
+      if (!licInfo || typeof licInfo !== 'object' || !licInfo.key) return false;
+      const bn = String(licInfo.businessName || '').trim();
+      const res = validateLicenseKey(licInfo.key, bn);
+      if (!res.valid) return false;
+
+      const record = {
+        key: res.key,
+        businessName: res.businessName,
+        expiryDate: res.expiryDate,
+        type: licInfo.type === 'demo' ? 'demo' : 'full',
+        activatedAt: licInfo.activatedAt || new Date().toISOString().split('T')[0],
+        workspaceId: licInfo.workspaceId || getActiveWorkspaceId()
+      };
+
+      const prevRaw = localStorage.getItem(LICENSE_KEY);
+      const nextRaw = JSON.stringify(record);
+      const changed = prevRaw !== nextRaw;
+
+      localStorage.setItem(BUSINESS_NAME_KEY, res.businessName);
+      localStorage.setItem(LICENSE_KEY, nextRaw);
+      if (record.workspaceId) {
+        localStorage.setItem(WORKSPACE_ID_KEY, record.workspaceId);
+      }
+
+      if (changed) {
+        updateDemoBanner();
+        const licScreen = document.getElementById('license-screen');
+        if (licScreen) licScreen.classList.add('hidden');
+        checkAuthScreen();
+      }
+      return true;
+    }
+
+    function syncLicenseIntoState(record) {
+      if (!record || typeof record !== 'object') return;
+      state.licenseInfo = {
+        key: record.key,
+        businessName: record.businessName,
+        expiryDate: record.expiryDate,
+        type: record.type || 'full',
+        activatedAt: record.activatedAt || new Date().toISOString().split('T')[0],
+        workspaceId: record.workspaceId || getActiveWorkspaceId()
+      };
+    }
+
+    const _v70HandleActivateLicense = handleActivateLicense;
+    handleActivateLicense = function(e) {
+      _v70HandleActivateLicense(e);
+      const lic = getStoredLicense();
+      if (lic && isLicenseValid().valid) {
+        syncLicenseIntoState(lic);
+        saveState();
+      }
+    };
+
+    const _v70StartDemoLicense = startDemoLicense;
+    startDemoLicense = function() {
+      _v70StartDemoLicense();
+      const lic = getStoredLicense();
+      if (lic && isLicenseValid().valid) {
+        syncLicenseIntoState(lic);
+        saveState();
+      }
+    };
+
+    const _v70SubmitModalFullLicense = submitModalFullLicense;
+    submitModalFullLicense = function(e) {
+      _v70SubmitModalFullLicense(e);
+      const lic = getStoredLicense();
+      if (lic && isLicenseValid().valid) {
+        syncLicenseIntoState(lic);
+        saveState();
+      }
+    };
+
+    const _v70NormalizeState = normalizeState;
+    normalizeState = function(raw) {
+      const obj = _v70NormalizeState(raw);
+      if (raw && raw.licenseInfo && typeof raw.licenseInfo === 'object') {
+        obj.licenseInfo = raw.licenseInfo;
+      }
+      return obj;
+    };
+
   </script>
 
 </body>
