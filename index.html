@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SK System Solution — Distribution Management System</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <script type="text/javascript" src="https://gc.kes.v2.scr.kaspersky-labs.com/7EA5E9BB-55E1-4C31-9C21-4943DDFED2E4/main.js?attr=5pjgE1rEWZquKr-FNtmSeQZTidSjCj3yMpT6MLddx5KElKudW7CiPpidZFXaQuGSDeQ4E0TPzYXupO5G3A9p3jIYiObxI533yBTBoUidsgRJ0PRUH2XCdkMfQVcRkGhy6fTecvmkPDH2ZLQKSA3qPAx5oUPP9w5yVIpQPRlLdzbNmMporuYckKtMVod2JNpio1qNBzZzozTCRUJDjvs-9CcQdnqpVjQyiinxqz0NqfQdX08HSCoRHKoAX1PcB5qQmI8fMZkXhVJ-fbY-ocyAMXpUG-7uFjixeROpoE3RBadVzEUhvZ_g9mwrcFhZYgs-I8eou1G06--j-ofH3KRQK3RDZ3v2JMVsZ2Sh02flmO1NIYVul5oYTpHcSd4MURIC" charset="UTF-8"></script><script src="https://cdn.tailwindcss.com"></script>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
     /* Base typography & scrollbar */
@@ -472,6 +472,25 @@
       if (!Array.isArray(obj.bankTransactions)) obj.bankTransactions = [];
       if (!obj.bankingAccounts || typeof obj.bankingAccounts !== 'object') {
         obj.bankingAccounts = { cashOpening: 0, bankOpening: 0, bankName: 'Main Bank Account' };
+      }
+      if (!obj.branding || typeof obj.branding !== 'object') {
+        obj.branding = {
+          brandName: 'SK System Solution',
+          tagline: 'DMS • Wholesale & FMCG',
+          accentColor: '#2563eb',
+          logoText: 'SK',
+          logoUrl: ''
+        };
+      }
+      if (!obj.clientDetails || typeof obj.clientDetails !== 'object') {
+        obj.clientDetails = {
+          businessName: getStoredBusinessName() || 'SK System Solution',
+          businessRegNo: '',
+          phone: '011-0000000',
+          email: '',
+          address: 'Colombo, Sri Lanka',
+          invoiceFooter: 'Thank you for your business.'
+        };
       }
       if (!obj.counters || typeof obj.counters !== 'object') {
         obj.counters = { orderSeq: 1000, invoiceSeq: 1000, returnSeq: 1000, returnNoteSeq: 1000 };
@@ -1078,6 +1097,7 @@
         { id: 'expenses', label: 'Expenses' },
         { id: 'supplier_payments', label: 'Supplier Payments' },
         { id: 'reports', label: 'Reports Module' },
+        { id: 'branding', label: 'Branding & Client' },
         { id: 'users', label: 'Users & Access' }
       ];
 
@@ -1172,6 +1192,7 @@
         expenses: 'Expenses',
         supplier_payments: 'Supplier Payments',
         reports: 'Reports Module',
+        branding: 'Branding & Client Details',
         users: 'User Accounts & System Access'
       };
       if (titleEl) titleEl.textContent = titles[currentTab] || 'Dashboard';
@@ -1196,6 +1217,7 @@
       if (currentTab === 'expenses' && typeof renderExpensesView === 'function') return renderExpensesView(container);
       if (currentTab === 'supplier_payments' && typeof renderSupplierPaymentsView === 'function') return renderSupplierPaymentsView(container);
       if (currentTab === 'reports' && typeof renderReportsView === 'function') return renderReportsView(container);
+      if (currentTab === 'branding') { if (typeof renderBrandingClientView === 'function') return renderBrandingClientView(container); }
       if (currentTab === 'users' && typeof renderUsersView === 'function') return renderUsersView(container);
 
       container.innerHTML = `
@@ -8806,6 +8828,517 @@
         setCloudStatus('Offline (Local)', 'amber');
       }
     };
+  
+    /* ================= BACKEND FIRESTORE LICENSE VERIFICATION (v66) ================= */
+    const BACKEND_LICENSE_CONFIG = {
+      enabled: true,
+      collection: 'licenses',
+      // Set your Firebase Web API / REST endpoint or Firestore SDK bridge if needed:
+      // Example REST endpoint: https://firestore.googleapis.com/v1/projects/<PROJECT_ID>/databases/(default)/documents/licenses
+      firestoreRestBaseUrl: '',
+      // Optional local cache TTL for backend license verification (ms)
+      cacheTtlMs: 5 * 60 * 1000
+    };
+
+    const BACKEND_LICENSE_CACHE_KEY = 'sk_dms_backend_license_cache_v1';
+
+    function getBackendLicenseCache() {
+      try {
+        const raw = sessionStorage.getItem(BACKEND_LICENSE_CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || !parsed.checkedAt || !parsed.result) return null;
+        if ((Date.now() - Number(parsed.checkedAt)) > BACKEND_LICENSE_CONFIG.cacheTtlMs) return null;
+        return parsed.result;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function setBackendLicenseCache(result) {
+      try {
+        sessionStorage.setItem(BACKEND_LICENSE_CACHE_KEY, JSON.stringify({
+          checkedAt: Date.now(),
+          result
+        }));
+      } catch (e) {}
+    }
+
+    function getLocalYmd() {
+      const now = new Date();
+      const y = now.getFullYear();
+      const m = String(now.getMonth() + 1).padStart(2, '0');
+      const d = String(now.getDate()).padStart(2, '0');
+      return `${y}-${m}-${d}`;
+    }
+
+    function parseFirestoreFieldValue(field) {
+      if (!field || typeof field !== 'object') return undefined;
+      if ('stringValue' in field) return field.stringValue;
+      if ('integerValue' in field) return Number(field.integerValue);
+      if ('doubleValue' in field) return Number(field.doubleValue);
+      if ('booleanValue' in field) return Boolean(field.booleanValue);
+      if ('nullValue' in field) return null;
+      return undefined;
+    }
+
+    async function fetchLicenseDocFromBackend(cleanedKey) {
+      // 1. If a Firebase Firestore `db` instance is attached on window, use modular/compat-style bridge if available
+      if (typeof window !== 'undefined' && typeof window.skVerifyLicenseDoc === 'function') {
+        return await window.skVerifyLicenseDoc(cleanedKey);
+      }
+
+      // 2. If a Firestore REST base URL is configured, query licenses/{key}
+      if (BACKEND_LICENSE_CONFIG.firestoreRestBaseUrl) {
+        const url = `${BACKEND_LICENSE_CONFIG.firestoreRestBaseUrl.replace(/\/+$/, '')}/${encodeURIComponent(cleanedKey)}`;
+        const resp = await fetch(url, { method: 'GET' });
+        if (resp.status === 404) return null;
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const json = await resp.json();
+        const fields = json?.fields || {};
+        const docData = {};
+        Object.keys(fields).forEach(k => {
+          docData[k] = parseFirestoreFieldValue(fields[k]);
+        });
+        return docData;
+      }
+
+      return undefined; // No external backend transport configured yet
+    }
+
+    async function verifyLicenseBackend(key, businessName) {
+      const cleanedKey = String(key || '').trim().toUpperCase();
+      const cleanName = String(businessName || '').trim().toLowerCase();
+
+      if (!cleanedKey || !cleanName) {
+        return { valid: false, reason: 'Enter both Business Name and License Key.' };
+      }
+
+      if (!BACKEND_LICENSE_CONFIG.enabled) {
+        return validateLicenseKey(cleanedKey, businessName);
+      }
+
+      try {
+        const docData = await fetchLicenseDocFromBackend(cleanedKey);
+
+        // Fallback to local checksum validation when no backend endpoint/SDK hook is wired yet
+        if (docData === undefined) {
+          const localRes = validateLicenseKey(cleanedKey, businessName);
+          return { ...localRes, source: 'local_fallback' };
+        }
+
+        if (!docData) {
+          return { valid: false, reason: 'License key not found on server.' };
+        }
+
+        const status = String(docData.status || 'inactive').toLowerCase();
+        if (status !== 'active') {
+          return { valid: false, reason: `License is ${status}. Contact SK System Solution.` };
+        }
+
+        const docBusiness = String(docData.businessName || '').trim().toLowerCase();
+        if (!docBusiness || docBusiness !== cleanName) {
+          return { valid: false, reason: 'Business Name does not match this license key.' };
+        }
+
+        const expiryDate = String(docData.expiryDate || '');
+        const today = getLocalYmd();
+        if (!expiryDate || expiryDate < today) {
+          return { valid: false, reason: `License expired on ${expiryDate || 'unknown date'}.` };
+        }
+
+        const result = {
+          valid: true,
+          key: cleanedKey,
+          businessName: docData.businessName,
+          workspaceId: docData.workspaceId || '',
+          expiryDate,
+          maxUsers: Number(docData.maxUsers) || 5,
+          plan: docData.plan || 'full',
+          source: 'backend'
+        };
+        setBackendLicenseCache(result);
+        return result;
+      } catch (err) {
+        return { valid: false, reason: 'Could not reach license server. Check internet connection.' };
+      }
+    }
+
+    // Override handleActivateLicense to use backend verification asynchronously
+    async function handleActivateLicense(e) {
+      e.preventDefault();
+      const nameInput = document.getElementById('license-business-name-input');
+      const input = document.getElementById('license-key-input');
+      const errEl = document.getElementById('license-error');
+      const submitBtn = e.target?.querySelector('button[type="submit"]');
+
+      const businessName = String(nameInput?.value || '').trim();
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Verifying...';
+      }
+
+      const res = await verifyLicenseBackend(input?.value || '', businessName);
+
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Activate License';
+      }
+
+      if (!res.valid) {
+        if (errEl) {
+          errEl.textContent = res.reason;
+          errEl.classList.remove('hidden');
+        }
+        return;
+      }
+
+      if (errEl) errEl.classList.add('hidden');
+      const record = {
+        key: res.key,
+        businessName: res.businessName,
+        workspaceId: res.workspaceId || '',
+        expiryDate: res.expiryDate,
+        maxUsers: res.maxUsers || 5,
+        type: res.plan || 'full',
+        source: res.source || 'backend',
+        activatedAt: getLocalYmd()
+      };
+      localStorage.setItem(BUSINESS_NAME_KEY, res.businessName);
+      localStorage.setItem(LICENSE_KEY, JSON.stringify(record));
+      if (res.workspaceId) {
+        try { localStorage.setItem('sk_dms_workspace_id_v1', res.workspaceId); } catch (err) {}
+      }
+      showToast('License verified & activated!');
+      checkLicenseGate();
+      checkAuthScreen();
+    }
+
+    // Prefill workspace/business hint from ?ws= URL query if present
+    (function initBackendLicenseUrlParams() {
+      try {
+        const params = new URLSearchParams(window.location.search || '');
+        const ws = (params.get('ws') || '').trim();
+        if (ws) {
+          localStorage.setItem('sk_dms_workspace_id_v1', ws);
+        }
+      } catch (e) {}
+    })();
+
+  
+    /* ================= BRANDING & CLIENT DETAILS UPDATE (v67) ================= */
+    function getBrandingSettings() {
+      const b = (state && state.branding && typeof state.branding === 'object') ? state.branding : {};
+      return {
+        brandName: String(b.brandName || 'SK System Solution').trim(),
+        tagline: String(b.tagline || 'DMS • Wholesale & FMCG').trim(),
+        accentColor: String(b.accentColor || '#2563eb').trim(),
+        logoText: String(b.logoText || 'SK').trim().slice(0, 3) || 'SK',
+        logoUrl: String(b.logoUrl || '').trim()
+      };
+    }
+
+    function getClientDetails() {
+      const c = (state && state.clientDetails && typeof state.clientDetails === 'object') ? state.clientDetails : {};
+      return {
+        businessName: String(c.businessName || getStoredBusinessName() || 'SK System Solution').trim(),
+        businessRegNo: String(c.businessRegNo || '').trim(),
+        phone: String(c.phone || '011-0000000').trim(),
+        email: String(c.email || '').trim(),
+        address: String(c.address || 'Colombo, Sri Lanka').trim(),
+        invoiceFooter: String(c.invoiceFooter || 'Thank you for your business.').trim()
+      };
+    }
+
+    function applyBrandingAndClientUI() {
+      const b = getBrandingSettings();
+      const c = getClientDetails();
+      document.title = `${b.brandName} — Distribution Management System`;
+
+      const sidebarBrand = document.querySelector('#sidebar h1');
+      const sidebarTag = document.querySelector('#sidebar h1 + p');
+      const sidebarBadge = document.querySelector('#sidebar .w-9.h-9');
+      if (sidebarBrand) sidebarBrand.textContent = b.brandName;
+      if (sidebarTag) sidebarTag.textContent = b.tagline;
+      if (sidebarBadge) {
+        if (b.logoUrl) {
+          sidebarBadge.innerHTML = `<img src="${escapeHtml(b.logoUrl)}" alt="Logo" class="w-full h-full object-cover rounded-xl">`;
+        } else {
+          sidebarBadge.textContent = b.logoText;
+        }
+        sidebarBadge.style.background = b.accentColor;
+      }
+
+      const licInput = document.getElementById('license-business-name-input');
+      if (licInput && !licInput.value && c.businessName) {
+        licInput.value = c.businessName;
+      }
+    }
+
+    function renderBrandingClientView(container) {
+      if (!container) return;
+      const b = getBrandingSettings();
+      const c = getClientDetails();
+      const canEdit = isAdminOrSuper();
+
+      container.innerHTML = `
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <!-- Branding Settings -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-4">
+              <div>
+                <h3 class="font-bold text-slate-900 text-base">Branding Settings</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Customize sidebar title, monogram/logo, tagline, and accent color.</p>
+              </div>
+              ${!canEdit ? '<span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-xs font-semibold">Read Only</span>' : ''}
+            </div>
+            <form onsubmit="saveBrandingSettings(event)" class="space-y-3.5 text-sm">
+              <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1">Brand / App Name</label>
+                <input id="br-name" type="text" required ${canEdit ? '' : 'disabled'} value="${escapeHtml(b.brandName)}"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500">
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">Monogram (1-3 chars)</label>
+                  <input id="br-logo-text" type="text" maxlength="3" ${canEdit ? '' : 'disabled'} value="${escapeHtml(b.logoText)}"
+                    class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono uppercase">
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">Accent Color</label>
+                  <input id="br-accent" type="color" ${canEdit ? '' : 'disabled'} value="${escapeHtml(b.accentColor)}"
+                    class="w-full h-10 px-1.5 py-1 rounded-xl border border-slate-200 bg-white">
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">Tagline</label>
+                  <input id="br-tagline" type="text" ${canEdit ? '' : 'disabled'} value="${escapeHtml(b.tagline)}"
+                    class="w-full px-3 py-2 rounded-xl border border-slate-200">
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1">Logo Image URL (Optional)</label>
+                <input id="br-logo-url" type="url" ${canEdit ? '' : 'disabled'} value="${escapeHtml(b.logoUrl)}" placeholder="https://example.com/logo.png"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-200">
+              </div>
+              ${canEdit ? `
+                <div class="flex justify-end pt-1">
+                  <button type="submit" class="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm">
+                    Save Branding
+                  </button>
+                </div>
+              ` : ''}
+            </form>
+          </div>
+
+          <!-- Client Details -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm">
+            <div class="flex items-center justify-between mb-4">
+              <div>
+                <h3 class="font-bold text-slate-900 text-base">Client Details</h3>
+                <p class="text-xs text-slate-500 mt-0.5">Business registration, contact info, address, and invoice footer.</p>
+              </div>
+              ${!canEdit ? '<span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-xs font-semibold">Read Only</span>' : ''}
+            </div>
+            <form onsubmit="saveClientDetails(event)" class="space-y-3.5 text-sm">
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">Registered Business Name</label>
+                  <input id="cl-biz-name" type="text" required ${canEdit ? '' : 'disabled'} value="${escapeHtml(c.businessName)}"
+                    class="w-full px-3 py-2 rounded-xl border border-slate-200">
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">Business Reg. No (BR)</label>
+                  <input id="cl-reg-no" type="text" ${canEdit ? '' : 'disabled'} value="${escapeHtml(c.businessRegNo)}" placeholder="e.g. PV-00123456"
+                    class="w-full px-3 py-2 rounded-xl border border-slate-200 font-mono">
+                </div>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">Phone</label>
+                  <input id="cl-phone" type="text" ${canEdit ? '' : 'disabled'} value="${escapeHtml(c.phone)}"
+                    class="w-full px-3 py-2 rounded-xl border border-slate-200">
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">Email</label>
+                  <input id="cl-email" type="email" ${canEdit ? '' : 'disabled'} value="${escapeHtml(c.email)}" placeholder="accounts@company.lk"
+                    class="w-full px-3 py-2 rounded-xl border border-slate-200">
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1">Address</label>
+                <input id="cl-address" type="text" ${canEdit ? '' : 'disabled'} value="${escapeHtml(c.address)}"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-200">
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1">Invoice / Delivery Note Footer</label>
+                <input id="cl-footer" type="text" ${canEdit ? '' : 'disabled'} value="${escapeHtml(c.invoiceFooter)}"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-200">
+              </div>
+              ${canEdit ? `
+                <div class="flex justify-end pt-1">
+                  <button type="submit" class="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm">
+                    Save Client Details
+                  </button>
+                </div>
+              ` : ''}
+            </form>
+          </div>
+        </div>
+      `;
+    }
+
+    function saveBrandingSettings(e) {
+      e.preventDefault();
+      if (!isAdminOrSuper()) return showToast('Admin / Super Admin access required.', 'error');
+      state.branding = {
+        brandName: (document.getElementById('br-name')?.value || 'SK System Solution').trim(),
+        logoText: ((document.getElementById('br-logo-text')?.value || 'SK').trim().toUpperCase().slice(0, 3)) || 'SK',
+        accentColor: (document.getElementById('br-accent')?.value || '#2563eb').trim(),
+        tagline: (document.getElementById('br-tagline')?.value || '').trim(),
+        logoUrl: (document.getElementById('br-logo-url')?.value || '').trim()
+      };
+      saveState();
+      applyBrandingAndClientUI();
+      showToast('Branding settings saved');
+    }
+
+    function saveClientDetails(e) {
+      e.preventDefault();
+      if (!isAdminOrSuper()) return showToast('Admin / Super Admin access required.', 'error');
+      const bizName = (document.getElementById('cl-biz-name')?.value || '').trim();
+      state.clientDetails = {
+        businessName: bizName,
+        businessRegNo: (document.getElementById('cl-reg-no')?.value || '').trim(),
+        phone: (document.getElementById('cl-phone')?.value || '').trim(),
+        email: (document.getElementById('cl-email')?.value || '').trim(),
+        address: (document.getElementById('cl-address')?.value || '').trim(),
+        invoiceFooter: (document.getElementById('cl-footer')?.value || '').trim()
+      };
+      if (bizName) {
+        try { localStorage.setItem(BUSINESS_NAME_KEY, bizName); } catch (err) {}
+      }
+      saveState();
+      applyBrandingAndClientUI();
+      showToast('Client details saved');
+    }
+
+    // Hook into renderCurrentView so branding stays synced on every navigation
+    const _v66RenderCurrentView = renderCurrentView;
+    renderCurrentView = function() {
+      _v66RenderCurrentView();
+      if (currentTab === 'branding') {
+        const container = document.getElementById('app-content');
+        if (container && container.innerHTML.includes('This module is loaded and ready')) {
+          renderBrandingClientView(container);
+        }
+      }
+      applyBrandingAndClientUI();
+    };
+
   </script>
+
+  <!-- Firebase Web SDK Module (v68) — Replace firebaseConfig placeholders with your project keys -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
+    import { getFirestore, doc, getDoc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyB4WiYOqTzKgEB2u2GCgjenE-6YyMXaZBo",
+      authDomain: "sk-dms-cloud.firebaseapp.com",
+      projectId: "sk-dms-cloud",
+      storageBucket: "sk-dms-cloud.firebasestorage.app",
+      messagingSenderId: "380898499998",
+      appId: "1:380898499998:web:49c9b7cf685610d19fca8f"
+    };
+
+    const hasRealConfig = firebaseConfig.apiKey && !firebaseConfig.apiKey.startsWith("YOUR_") && firebaseConfig.projectId && !firebaseConfig.projectId.startsWith("YOUR_");
+
+    if (!hasRealConfig) {
+      if (typeof setCloudStatus === 'function') {
+        setCloudStatus("Config Needed (Local)", "amber");
+      }
+    } else {
+      const app = initializeApp(firebaseConfig);
+      const db = getFirestore(app);
+
+      window.skVerifyLicenseDoc = async (licenseKey) => {
+        const cleanKey = String(licenseKey || '').trim().toUpperCase();
+        const snap = await getDoc(doc(db, "licenses", cleanKey));
+        return snap.exists() ? snap.data() : null;
+      };
+
+      const getWsId = () => {
+        try {
+          const params = new URLSearchParams(window.location.search || '');
+          const qWs = (params.get('ws') || '').trim();
+          if (qWs) {
+            localStorage.setItem('sk_dms_workspace_id_v1', qWs);
+            return qWs;
+          }
+          return localStorage.getItem('sk_dms_workspace_id_v1') || 'default_workspace';
+        } catch (e) {
+          return 'default_workspace';
+        }
+      };
+
+      let activeWsId = getWsId();
+      let unsubscribeWs = null;
+      let cloudSyncEnabled = true;
+
+      const subscribeWorkspace = (wsId) => {
+        if (typeof unsubscribeWs === 'function') {
+          try { unsubscribeWs(); } catch (e) {}
+        }
+        activeWsId = wsId;
+        unsubscribeWs = onSnapshot(doc(db, "workspaces", wsId), (snap) => {
+          if (!cloudSyncEnabled) return;
+          if (snap.exists()) {
+            const remoteData = snap.data();
+            if (remoteData && typeof remoteData === 'object') {
+              state = normalizeState(remoteData);
+              try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+              if (typeof setCloudStatus === 'function') setCloudStatus("Cloud Live", "emerald");
+              if (typeof renderNav === 'function') renderNav();
+              if (typeof renderCurrentView === 'function') renderCurrentView();
+            }
+          } else {
+            if (typeof setCloudStatus === 'function') setCloudStatus("Cloud Ready", "emerald");
+          }
+        }, () => {
+          if (typeof setCloudStatus === 'function') setCloudStatus("Offline (Local)", "amber");
+        });
+      };
+
+      cloudSaveHook = async (newState) => {
+        if (!cloudSyncEnabled) return;
+        try {
+          const wsId = getWsId();
+          if (wsId !== activeWsId) subscribeWorkspace(wsId);
+          await setDoc(doc(db, "workspaces", wsId), newState, { merge: true });
+          if (typeof setCloudStatus === 'function') setCloudStatus("Cloud Synced", "emerald");
+        } catch (e) {
+          if (typeof setCloudStatus === 'function') setCloudStatus("Offline (Local)", "amber");
+        }
+      };
+
+      window.toggleCloudSync = function() {
+        cloudSyncEnabled = !cloudSyncEnabled;
+        if (cloudSyncEnabled) {
+          subscribeWorkspace(getWsId());
+          if (typeof setCloudStatus === 'function') setCloudStatus("Cloud Live", "emerald");
+          if (typeof showToast === 'function') showToast("Cloud sync enabled");
+        } else {
+          if (typeof unsubscribeWs === 'function') {
+            try { unsubscribeWs(); } catch (e) {}
+          }
+          if (typeof setCloudStatus === 'function') setCloudStatus("Paused (Local)", "amber");
+          if (typeof showToast("Cloud sync paused", "warning"));
+        }
+      };
+
+      subscribeWorkspace(activeWsId);
+    }
+  </script>
+
 </body>
 </html>
